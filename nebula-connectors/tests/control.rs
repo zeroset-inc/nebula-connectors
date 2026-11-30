@@ -194,35 +194,50 @@ async fn rpc_requires_workload_identity_and_never_echoes_verification_material()
     reason = "Local HTTP capacity test with fixed responses and four-second client deadline"
 )]
 async fn callback_storm_cannot_consume_another_providers_reserved_capacity() {
+    const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 ";
     let server = Server::start().await;
     let client = http();
-    let mut streams = Vec::new();
-    for _ in 0..8 {
-        let mut stream = tokio::net::TcpStream::connect(server.address)
-            .await
-            .unwrap();
-        stream.write_all(format!("POST /v1/providers/slack/webhook/verify HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n").as_bytes()).await.unwrap();
-        streams.push(stream);
-    }
-    let blocked = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let response = client
-                .post(server.url("slack"))
-                .bearer_auth(TOKEN)
-                .json(&json!({}))
-                .send()
+    let headers = format!(
+        "POST /v1/providers/slack/webhook/verify HTTP/1.1\r\n\
+         Host: local\r\n\
+         Authorization: Bearer {TOKEN}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: 1000\r\n\
+         Expect: 100-continue\r\n\r\n"
+    );
+    let mut streams = tokio::time::timeout(Duration::from_secs(4), async {
+        let mut streams = Vec::new();
+        for _ in 0..8 {
+            let mut stream = tokio::net::TcpStream::connect(server.address)
                 .await
                 .unwrap();
-            if response.status() == 503 {
-                break response;
-            }
-            assert_eq!(response.status(), 400);
-            tokio::task::yield_now().await;
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            streams.push(stream);
         }
+        // The server acquires a callback permit before polling the request body.
+        for stream in &mut streams {
+            let mut reply = [0; CONTINUE.len()];
+            stream.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply.as_slice(), CONTINUE);
+        }
+        streams
     })
     .await
-    .expect("Slack lane saturated");
+    .expect("all eight Slack callbacks reach their request bodies");
+    let blocked = client
+        .post(server.url("slack"))
+        .bearer_auth(TOKEN)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 503);
     assert_eq!(blocked.headers()["retry-after"], "1");
+    assert_eq!(
+        blocked.json::<Value>().await.unwrap()["error"],
+        "callback_capacity"
+    );
     let other = client
         .post(server.url("google_drive"))
         .bearer_auth(TOKEN)
@@ -232,19 +247,15 @@ async fn callback_storm_cannot_consume_another_providers_reserved_capacity() {
         .unwrap();
     assert_eq!(other.status(), 200);
     for stream in &mut streams {
-        stream.write_all(&vec![b' '; 1000]).await.unwrap();
+        stream.write_all(&[b' '; 1000]).await.unwrap();
     }
     for mut stream in streams {
-        let mut reply = [0; 256];
-        let size = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut reply))
+        let mut reply = [0; BAD_REQUEST.len()];
+        tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut reply))
             .await
-            .unwrap()
+            .expect("held callback responds after receiving its body")
             .unwrap();
-        assert!(
-            std::str::from_utf8(&reply[..size])
-                .unwrap()
-                .starts_with("HTTP/1.1 400")
-        );
+        assert_eq!(reply.as_slice(), BAD_REQUEST);
     }
 }
 
