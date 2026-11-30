@@ -31,10 +31,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ]
@@ -72,10 +72,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ],
@@ -128,10 +128,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ],
@@ -167,10 +167,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ],
@@ -224,10 +224,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ]
@@ -276,10 +276,10 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "onedrive",
+     "name": "sharepoint_online_user",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
+     "capacity": 90,
+     "window_seconds": 20,
      "concurrency": 4
     }
    ]

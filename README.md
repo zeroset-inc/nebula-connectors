@@ -176,6 +176,17 @@ together through a container template. Outlook asks Graph for text bodies with
 a `Prefer` header. Microsoft component tests use the same HTTP service stub;
 they are not live Graph tests.
 
+The Microsoft quotas follow Microsoft Graph's published throttling limits for
+one account. OneDrive and SharePoint share one bucket: 4.5 requests a second
+with a 90-request burst, at most 1,440 in five minutes, under half of
+SharePoint Online's 3,000 per user, which the user's other apps also draw on.
+Outlook allows 12 a second with a 120-request burst, at most 7,320 of the
+10,000 per app and mailbox in ten minutes, and three of its four concurrent
+requests. Teams sends one read every two seconds, under its limit of one a
+second per channel, and its pickers two a second, under four per team. Rules
+that share a name must agree across catalogs. Change a rule's numbers only
+under a new name: the service refuses a stored bucket whose numbers differ.
+
 The Notion port reads each selected page as one Markdown source built from its
 blocks: headings, lists, to-dos, quotes, code, tables and nested blocks, up to
 192 KiB and 60 block reads. Subpages and databases appear as links and sync only
@@ -220,7 +231,7 @@ are what a connection's picker sends before any run exists, such as listing
 Drive folders or Slack channels: names and IDs only, never content, and they
 bind no selected container. The broker admits them against the connection's
 current grant instead of a run lease, and they share the catalog's quotas with
-the runner operations. Teams operations now share one quota rule.
+the runner operations, except Teams pickers, which have their own rule.
 
 ## Control runtime
 
