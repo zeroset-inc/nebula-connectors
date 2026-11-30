@@ -1,7 +1,7 @@
 {
  "version": 1,
  "provider": "outlook",
- "revision": "outlook-inventory-v1",
+ "revision": "outlook-inventory-v2",
  "operations": [
   {
    "id": "me.get",
@@ -98,10 +98,14 @@
       "pattern": "^[A-Za-z0-9!=_.,:@-]{1,512}$"
      },
      "select": {
-      "const": "id"
+      "enum": [
+       "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink",
+       "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,webLink"
+      ]
      },
      "top": {
-      "const": "4"
+      "type": "string",
+      "pattern": "^([1-9]|[1-3][0-9]|4[0-8])$"
      },
      "skip": {
       "type": "string",
@@ -127,52 +131,7 @@
     "$skiptoken": "skiptoken"
    },
    "credential": "bearer",
-   "max_response_bytes": 65536,
-   "timeout_seconds": 30,
-   "quotas": [
-    {
-     "namespace": "microsoft_graph",
-     "scope": "account",
-     "name": "outlook",
-     "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
-    }
-   ],
-   "container_argument": "folder",
-   "resource_arguments": [
-    "folder"
-   ]
-  },
-  {
-   "id": "messages.get",
-   "caller": "runner",
-   "method": "GET",
-   "host": "graph.microsoft.com",
-   "path": "/v1.0/me/messages/{message}",
-   "arguments": {
-    "type": "object",
-    "properties": {
-     "message": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9!=_.,:@-]{1,512}$"
-     },
-     "select": {
-      "const": "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink"
-     }
-    },
-    "required": [
-     "message",
-     "select"
-    ],
-    "additionalProperties": false
-   },
-   "query": {
-    "$select": "select"
-   },
-   "credential": "bearer",
-   "max_response_bytes": 524288,
+   "max_response_bytes": 2097152,
    "timeout_seconds": 30,
    "quotas": [
     {
@@ -188,8 +147,9 @@
    "headers": {
     "Prefer": "outlook.body-content-type=\"text\""
    },
+   "container_argument": "folder",
    "resource_arguments": [
-    "message"
+    "folder"
    ]
   },
   {

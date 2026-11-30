@@ -166,6 +166,10 @@ through Graph's download redirect, which the broker follows without the
 credential to the catalog's Microsoft hosts; Office and other files are skipped
 with presence until file transfer exists. Outlook reads every message in a
 selected mail folder as its plain text body behind its headers, up to 96 KiB.
+Bodies arrive in the folder listing, 48 messages a request. A page over the
+catalog's 2 MiB response limit, or one Graph fails on, is listed again at half
+the size; a message that cannot be listed alone is observed without its body,
+as `unsupported` or `fetch_failed`.
 Teams reads a selected channel, named `team~channel`, one message at a time and
 then its replies; deleted messages are left out so the inventory withdraws them.
 Every run first checks that the token still belongs to the connection's account.
@@ -173,8 +177,8 @@ Every run first checks that the token still belongs to the connection's account.
 `onedrive-v1.json`, `sharepoint-v1.json`, `outlook-v1.json` and `teams-v1.json`
 bind every listing to a selected container; Teams binds the team and channel
 together through a container template. Outlook asks Graph for text bodies with
-a `Prefer` header. Microsoft component tests use the same HTTP service stub;
-they are not live Graph tests.
+a `Prefer` header and skips a body Graph returns as HTML. Microsoft component
+tests use the same HTTP service stub; they are not live Graph tests.
 
 The Notion port reads each selected page as one Markdown source built from its
 blocks: headings, lists, to-dos, quotes, code, tables and nested blocks, up to

@@ -2,10 +2,11 @@ use std::collections::HashSet;
 
 use nebula_connector_sdk::{
     ClientError, Connector, ConnectorError, Context, Page, Specification,
-    client::ProviderFailureCode,
+    client::{ProtocolLimits, ProviderFailure, ProviderFailureCode},
     connector::{Capabilities, Resource, ResourcePage, stable_id},
     protocol::{ConnectorEvent, ItemMetadata},
     scope::Selection,
+    validation::{MAX_BATCH_BYTES, MAX_CURSOR_BYTES},
 };
 use serde_json::{Value, json};
 
@@ -14,17 +15,26 @@ use crate::{
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
-/// Messages per page. Each costs two events and up to `MAX_TEXT_BYTES` of
-/// content, so four keep a page within the runner's 1 MiB batch.
-const PAGE_SIZE: usize = 4;
+/// Messages asked for in one listing. Each costs two events, and the runner
+/// keeps two of a batch's events for itself.
+const PAGE_SIZE: usize = 48;
+const _: () = assert!(PAGE_SIZE * 2 <= ProtocolLimits::V1.max_batch_events - 2);
+/// Encoded events one page may hold: the runner's batch less its largest
+/// checkpoint and its envelope.
+const PAGE_EVENT_BYTES: usize = MAX_BATCH_BYTES - MAX_CURSOR_BYTES - 1024;
 const MAX_TEXT_BYTES: usize = 96 << 10;
 const MAX_ENCODED_TEXT: usize = 200 << 10;
 const REPRESENTATION: &str = "outlook-message-v1";
 const CONTENT_TYPE: &str = "message/rfc822";
+const FIELDS: &str =
+    "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink";
+const FIELDS_WITHOUT_BODY: &str =
+    "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,webLink";
 
 /// Managed Outlook mail folder inventories: every message in a selected
 /// folder, as its plain text body behind its subject, sender, recipients and
-/// date. Attachments are not read until file transfer exists.
+/// date. Bodies arrive in the folder listing, so a message costs no request
+/// of its own. Attachments are not read until file transfer exists.
 pub struct Outlook;
 
 impl Connector for Outlook {
@@ -114,43 +124,215 @@ impl Connector for Outlook {
     }
 }
 
+/// Where a scan stands: the folder, Graph's page within it, how many messages
+/// to ask that page for when fewer than a full page fit, and the last message
+/// of that page an accepted batch already holds.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Position {
+    container: usize,
+    page: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top: Option<usize>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    after: String,
+}
+
+impl Position {
+    fn parse(value: &Value, folders: usize) -> Result<Self> {
+        let position: Self =
+            serde_json::from_value(value.clone()).map_err(|_| ConnectorError::CursorExpired)?;
+        let within_page = position.top.is_some() || !position.after.is_empty();
+        if position.container > folders
+            || position.page.len() > 4096
+            || position.container == folders && (!position.page.is_empty() || within_page)
+            || position
+                .top
+                .is_some_and(|top| !(1..PAGE_SIZE).contains(&top))
+            || !position.after.is_empty() && !graph_id(&position.after)
+        {
+            return Err(ConnectorError::CursorExpired);
+        }
+        Ok(position)
+    }
+
+    fn top(&self) -> usize {
+        self.top.unwrap_or(PAGE_SIZE)
+    }
+
+    /// Moves to Graph's next page, or to the next folder after the last one,
+    /// asking for `top` messages while the folder lasts.
+    fn advance(&mut self, next: Option<&Value>, top: usize) -> Result<()> {
+        let mut cursor = Cursor {
+            container: self.container,
+            page: std::mem::take(&mut self.page),
+        };
+        cursor.advance(next)?;
+        *self = Self {
+            top: Some(top).filter(|top| *top < PAGE_SIZE && cursor.container == self.container),
+            container: cursor.container,
+            page: cursor.page,
+            after: String::new(),
+        };
+        Ok(())
+    }
+}
+
+/// Why a message came back without its body.
+#[derive(Clone, Copy)]
+enum Unreadable {
+    OverResponseLimit,
+    Failed,
+}
+
+struct Listing {
+    body: Value,
+    /// How many messages to ask the folder's next page for.
+    next_top: usize,
+    unreadable: Option<Unreadable>,
+}
+
 async fn read(context: &Context, value: &Value) -> Result<Page> {
     validate_context(context)?;
     let folders = context.scope.containers();
-    let mut cursor = Cursor::parse(value, folders.len())?;
-    let Some(folder) = folders.get(cursor.container) else {
-        return page(cursor, vec![], true);
+    let mut position = Position::parse(value, folders.len())?;
+    let Some(folder) = folders.get(position.container) else {
+        return page(position, vec![], true);
     };
-    let mut arguments = json!({"folder":folder,"select":"id","top":PAGE_SIZE.to_string()});
-    page_arguments(&cursor.page, &mut arguments)?;
-    let listing = request(context, "messages.list", arguments).await?;
-    let messages = listing["value"]
+    let listing = list(context, folder, &mut position).await?;
+    let messages = listing.body["value"]
         .as_array()
         .ok_or(ConnectorError::Response)?;
-    if messages.len() > PAGE_SIZE {
+    if messages.len() > position.top() {
         return Err(ConnectorError::Response);
     }
-    let observed_at_ms = observed_now()?;
-    let mut events = Vec::with_capacity(messages.len() * 2);
     let mut identities = HashSet::with_capacity(messages.len());
     for message in messages {
         let id = message["id"]
             .as_str()
             .filter(|id| graph_id(id))
             .ok_or(ConnectorError::Response)?;
-        if !identities.insert(id.to_owned()) {
+        if !identities.insert(id) {
             return Err(ConnectorError::Response);
         }
-        events.extend(message_events(context, folder, id, observed_at_ms).await?);
     }
-    cursor.advance(next_page(&listing)?.as_ref())?;
-    let complete = cursor.container == folders.len();
-    page(cursor, events, complete)
+    let resumed = unread_from(messages, &position.after);
+    let observed_at_ms = observed_now()?;
+    let mut events = Vec::new();
+    let mut bytes = 0;
+    let mut read = resumed;
+    for message in &messages[resumed..] {
+        let next = message_events(context, folder, message, listing.unreadable, observed_at_ms)?;
+        let size = serde_json::to_vec(&next)
+            .map_err(|_| ConnectorError::Response)?
+            .len();
+        if bytes + size > PAGE_EVENT_BYTES {
+            break;
+        }
+        bytes += size;
+        events.extend(next);
+        read += 1;
+    }
+    if read == messages.len() {
+        position.advance(next_page(&listing.body)?.as_ref(), listing.next_top)?;
+    } else if read > resumed {
+        position.after = messages[read - 1]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+    } else {
+        return Err(ConnectorError::Response);
+    }
+    let complete = position.container == folders.len();
+    page(position, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
+/// The first message of a listed page that no accepted batch holds yet. A page
+/// that changed and no longer holds the last message read is taken from its
+/// start: repeating a message is harmless, and passing one over would withdraw
+/// it at the scan's seal.
+fn unread_from(messages: &[Value], after: &str) -> usize {
+    messages
+        .iter()
+        .position(|message| message["id"] == after)
+        .map_or(0, |last| last + 1)
+}
+
+/// Lists the page a position names, with message bodies. A page the broker
+/// cannot return, because it is over the response limit or Graph fails on it,
+/// is asked for again at half the size. A single message that still cannot be
+/// returned is listed without its body, to be observed as skipped or failed.
+///
+/// The next page is sized to fill one batch at the size of the messages just
+/// listed. After a page had to shrink it grows no further, so the search for
+/// one unreadable message halves each time instead of starting over.
+async fn list(context: &Context, folder: &str, position: &mut Position) -> Result<Listing> {
+    let mut largest_next = PAGE_SIZE;
+    loop {
+        let arguments = listing_arguments(folder, FIELDS, position)?;
+        let failure = match broker_read(context, "messages.list", arguments).await {
+            Ok(response) => {
+                let messages = response.body["value"].as_array().map_or(0, Vec::len);
+                let bytes = usize::try_from(response.byte_length).unwrap_or(usize::MAX);
+                let fitting = match (messages, bytes) {
+                    (0, _) | (_, 0) => PAGE_SIZE,
+                    _ => messages.saturating_mul(PAGE_EVENT_BYTES) / bytes,
+                };
+                return Ok(Listing {
+                    next_top: fitting.clamp(1, largest_next),
+                    body: response.body,
+                    unreadable: None,
+                });
+            }
+            Err(ClientError::Provider(failure)) if smaller_page_may_succeed(&failure) => failure,
+            Err(ClientError::Provider(failure))
+                if matches!(failure.provider_status, 401 | 403 | 404) =>
+            {
+                return Err(ConnectorError::Permission);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if position.top() > 1 {
+            largest_next = position.top() / 2;
+            position.top = Some(largest_next);
+            continue;
+        }
+        let arguments = listing_arguments(folder, FIELDS_WITHOUT_BODY, position)?;
+        return Ok(Listing {
+            body: request(context, "messages.list", arguments).await?,
+            next_top: 1,
+            unreadable: Some(match failure.code {
+                ProviderFailureCode::ResponseLimit => Unreadable::OverResponseLimit,
+                _ => Unreadable::Failed,
+            }),
+        });
+    }
+}
+
+fn listing_arguments(folder: &str, select: &str, position: &Position) -> Result<Value> {
+    let mut arguments = json!({"folder":folder,"select":select,"top":position.top().to_string()});
+    page_arguments(&position.page, &mut arguments)?;
+    Ok(arguments)
+}
+
+/// Whether fewer messages could avoid a listing's failure: a response over
+/// the limit, one that did not arrive whole, or a Graph server error that
+/// names no time to wait.
+fn smaller_page_may_succeed(failure: &ProviderFailure) -> bool {
+    match failure.code {
+        ProviderFailureCode::ResponseLimit
+        | ProviderFailureCode::ResponseIncomplete
+        | ProviderFailureCode::TransportFailed => true,
+        ProviderFailureCode::ProviderRejected => {
+            failure.provider_status >= 500 && failure.retry_after_seconds == 0
+        }
+        _ => false,
+    }
+}
+
+fn page(position: Position, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
     Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
+        cursor: serde_json::to_value(position).map_err(|_| ConnectorError::Response)?,
         events,
         complete,
     })
@@ -171,60 +353,36 @@ enum Fetched {
     Failed(&'static str),
 }
 
-async fn message_events(
+fn message_events(
     context: &Context,
     folder: &str,
-    id: &str,
+    message: &Value,
+    unreadable: Option<Unreadable>,
     observed_at_ms: i64,
 ) -> Result<Vec<ConnectorEvent>> {
-    let fields =
-        "id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink";
-    let message = match broker_read(
-        context,
-        "messages.get",
-        json!({"message":id,"select":fields}),
-    )
-    .await
-    {
-        Ok(response) => Ok(response.body),
-        Err(ClientError::Provider(failure)) => Err(match (failure.code, failure.provider_status) {
-            (ProviderFailureCode::ResponseLimit, _) => Fetched::Skipped("unsupported"),
-            (_, 401) => return Err(ConnectorError::Permission),
-            (_, 403) => Fetched::Failed("access_denied"),
-            (_, 404) => Fetched::Failed("unavailable"),
-            _ => Fetched::Failed("fetch_failed"),
-        }),
-        Err(error) => return Err(error.into()),
-    };
-    let mut metadata =
-        json!({"container_id":folder,"path":format!("{folder}/{id}"),"content_type":CONTENT_TYPE});
-    let mut subject = String::new();
-    let mut change_key = String::new();
-    let mut link = None;
-    let fetched = match message {
-        Err(fetched) => fetched,
-        Ok(message) => {
-            if message["id"].as_str() != Some(id) {
-                return Err(ConnectorError::Response);
-            }
-            metadata["created_at_ms"] = graph_time(&message["receivedDateTime"])?.into();
-            metadata["modified_at_ms"] = graph_time(&message["lastModifiedDateTime"])?.into();
-            change_key = message["changeKey"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(512)
-                .collect();
-            link = message["webLink"]
-                .as_str()
-                .filter(|link| link.starts_with("https://") && link.len() <= 8192)
-                .map(str::to_owned);
-            subject = message["subject"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+    let id = message["id"].as_str().ok_or(ConnectorError::Response)?;
+    let metadata = json!({"container_id":folder,"path":format!("{folder}/{id}"),"content_type":CONTENT_TYPE,
+        "created_at_ms":graph_time(&message["receivedDateTime"])?,
+        "modified_at_ms":graph_time(&message["lastModifiedDateTime"])?});
+    let change_key: String = message["changeKey"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    let link = message["webLink"]
+        .as_str()
+        .filter(|link| link.starts_with("https://") && link.len() <= 8192);
+    let subject: String = message["subject"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(1024)
+        .collect();
+    let fetched = match unreadable {
+        Some(Unreadable::OverResponseLimit) => Fetched::Skipped("unsupported"),
+        Some(Unreadable::Failed) => Fetched::Failed("fetch_failed"),
+        None => {
             let body = message["body"]["content"].as_str().unwrap_or_default();
             let recipients = message["toRecipients"]
                 .as_array()
@@ -237,7 +395,10 @@ async fn message_events(
             );
             if body.trim().is_empty() {
                 Fetched::Skipped("empty")
-            } else if body.len() > MAX_TEXT_BYTES
+            } else if !message["body"]["contentType"]
+                .as_str()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("text"))
+                || body.len() > MAX_TEXT_BYTES
                 || serde_json::to_string(&text)
                     .map_err(|_| ConnectorError::Response)?
                     .len()
@@ -302,4 +463,18 @@ async fn message_events(
         .into_iter()
         .map(|event| serde_json::from_value(event).map_err(|_| ConnectorError::Response))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_read_on_from_the_last_message_read_or_from_its_start_without_it() {
+        let page = [json!({"id":"A"}), json!({"id":"B"}), json!({"id":"C"})];
+        assert_eq!(unread_from(&page, ""), 0);
+        assert_eq!(unread_from(&page, "B"), 2);
+        assert_eq!(unread_from(&page, "C"), 3);
+        assert_eq!(unread_from(&page, "Z"), 0);
+    }
 }
