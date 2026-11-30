@@ -177,15 +177,18 @@ a `Prefer` header. Microsoft component tests use the same HTTP service stub;
 they are not live Graph tests.
 
 The Microsoft quotas follow Microsoft Graph's published throttling limits for
-one account. OneDrive and SharePoint share one bucket: 4.5 requests a second
-with a 90-request burst, at most 1,440 in five minutes, under half of
-SharePoint Online's 3,000 per user, which the user's other apps also draw on.
+one OAuth app and account; the service keys each bucket by both. OneDrive and
+SharePoint use the same bucket name, so connections that sign in through the
+same app and account share it: 4.5 requests a second with a 90-request burst,
+at most 1,440 in five minutes, under half of SharePoint Online's 3,000 per
+user, which the user's other apps also draw on. Connections through two
+different apps get two buckets, which together still stay under that limit.
 Outlook allows 12 a second with a 120-request burst, at most 7,320 of the
 10,000 per app and mailbox in ten minutes, and three of its four concurrent
 requests. Teams sends one read every two seconds, under its limit of one a
 second per channel, and its pickers two a second, under four per team. Rules
-that share a name must agree across catalogs. Change a rule's numbers only
-under a new name: the service refuses a stored bucket whose numbers differ.
+that share a name must agree across catalogs; the service refuses to start
+otherwise.
 
 The Notion port reads each selected page as one Markdown source built from its
 blocks: headings, lists, to-dos, quotes, code, tables and nested blocks, up to
