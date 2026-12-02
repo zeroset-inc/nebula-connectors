@@ -31,11 +31,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_channel",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 1,
+     "window_seconds": 2,
+     "concurrency": 1
     }
    ]
   },
@@ -77,11 +77,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_channel",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 1,
+     "window_seconds": 2,
+     "concurrency": 1
     }
    ],
    "container_template": "{team}~{channel}",
@@ -134,11 +134,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_channel",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 1,
+     "window_seconds": 2,
+     "concurrency": 1
     }
    ],
    "container_template": "{team}~{channel}",
@@ -196,11 +196,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_channel",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 1,
+     "window_seconds": 2,
+     "concurrency": 1
     }
    ],
    "container_template": "{team}~{channel}",
@@ -244,11 +244,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_setup",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 2,
+     "window_seconds": 1,
+     "concurrency": 2
     }
    ]
   },
@@ -291,11 +291,11 @@
     {
      "namespace": "microsoft_graph",
      "scope": "account",
-     "name": "teams",
+     "name": "teams_setup",
      "cost": 1,
-     "capacity": 600,
-     "window_seconds": 60,
-     "concurrency": 4
+     "capacity": 2,
+     "window_seconds": 1,
+     "concurrency": 2
     }
    ]
   }
