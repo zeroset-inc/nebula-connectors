@@ -115,6 +115,11 @@ impl Server {
         .unwrap()
     }
 
+    /// Makes the run resume its scan from a stored checkpoint.
+    pub async fn resume_from(&self, cursor: Value) {
+        self.state.lock().await.run.cursor = cursor;
+    }
+
     pub async fn run(&self, connector: &dyn Connector) -> Result<Run, runner::Error> {
         tokio::time::timeout(
             Duration::from_secs(5),
