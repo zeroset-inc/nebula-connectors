@@ -313,7 +313,8 @@ async fn history_page(
 /// Reads the current page of a label's history, with fewer records while the
 /// response is too large for the broker. Gmail answers 404 for history it no
 /// longer keeps; that, or a single record too large to read, leaves only a
-/// complete inventory.
+/// complete inventory. A failure the broker would retry, including a quota
+/// 403, fails the run before its page is accepted.
 async fn read_history(context: &Context, label: &str, position: &mut Position) -> Result<Value> {
     let largest = if position.change == 0 {
         PAGE_SIZE
@@ -333,6 +334,9 @@ async fn read_history(context: &Context, label: &str, position: &mut Position) -
             Ok(response) => {
                 position.records = records;
                 return Ok(response.body);
+            }
+            Err(ClientError::Provider(failure)) if failure.retryable => {
+                return Err(ClientError::Provider(failure).into());
             }
             Err(ClientError::Provider(failure))
                 if matches!(failure.code, ProviderFailureCode::ResponseLimit) => {}
@@ -579,7 +583,9 @@ const UNAVAILABLE: &str = "unavailable";
 
 /// Reads a message in full, or the outcome that explains why it cannot be
 /// read. An incremental run fails instead when the read may succeed later,
-/// because the next incremental run would not see the change again.
+/// because the next incremental run would not see the change again. Gmail
+/// answers some quota limits with 403, which the broker marks retryable, so
+/// only a 401 or 403 it would not retry means lost access.
 async fn read_message(context: &Context, id: &str) -> Result<std::result::Result<Value, Fetched>> {
     match broker_read(
         context,
@@ -590,8 +596,12 @@ async fn read_message(context: &Context, id: &str) -> Result<std::result::Result
     {
         Ok(response) if response.body["id"].as_str() == Some(id) => Ok(Ok(response.body)),
         Ok(_) => Err(ConnectorError::Response),
-        Err(ClientError::Provider(failure)) if failure.retryable && !context.complete_inventory => {
-            Err(ClientError::Provider(failure).into())
+        Err(ClientError::Provider(failure)) if failure.retryable => {
+            if context.complete_inventory {
+                Ok(Err(Fetched::Failed("fetch_failed")))
+            } else {
+                Err(ClientError::Provider(failure).into())
+            }
         }
         Err(ClientError::Provider(failure)) => {
             Ok(Err(match (failure.code, failure.provider_status) {

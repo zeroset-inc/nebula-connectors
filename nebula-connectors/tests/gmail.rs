@@ -469,7 +469,7 @@ async fn a_history_record_too_large_to_read_asks_the_service_for_a_complete_inve
 #[tokio::test]
 async fn a_message_read_that_may_succeed_later_holds_an_incremental_run_but_not_an_inventory() {
     let scope = json!({"containers":["INBOX"]});
-    let unavailable = json!({"provider_status":503,"code":"provider_rejected","retryable":true});
+    let throttled = json!({"provider_status":403,"code":"provider_rejected","retryable":true});
     let gone = json!({"provider_status":404,"code":"provider_rejected"});
     let added = history(
         json!([{"id":"9001","messagesAdded":[changed("m1"), changed("m2"), changed("m3")]}]),
@@ -481,9 +481,9 @@ async fn a_message_read_that_may_succeed_later_holds_an_incremental_run_but_not_
             profile("9100"),
             added.clone(),
             hello("m1", &["INBOX"]),
-            unavailable.clone(),
-            unavailable.clone(),
-            unavailable.clone(),
+            throttled.clone(),
+            throttled.clone(),
+            throttled.clone(),
             profile("9100"),
             profile("9100"),
             added,
@@ -517,21 +517,51 @@ async fn a_message_read_that_may_succeed_later_holds_an_incremental_run_but_not_
         vec![
             profile("9000"),
             profile("9000"),
-            json!({"messages":[{"id":"m2","threadId":"t1"}]}),
-            unavailable.clone(),
-            unavailable.clone(),
-            unavailable,
+            json!({"messages":[{"id":"m2","threadId":"t1"},{"id":"m3","threadId":"t1"}]}),
+            throttled.clone(),
+            throttled.clone(),
+            throttled,
+            json!({"provider_status":403,"code":"provider_rejected"}),
         ],
         scope,
     )
     .await;
     assert_eq!(inventory.run(&Gmail).await.unwrap().state, "sealed");
     let events = inventory.events().await;
-    let failed = of_object(&events, "m2");
-    assert_eq!(
-        (failed[0]["outcome"].as_str(), failed[0]["reason"].as_str()),
-        (Some("failed"), Some("fetch_failed"))
-    );
+    let outcomes: Vec<_> = ["m2", "m3"]
+        .map(|id| of_object(&events, id)[0]["reason"].clone())
+        .into();
+    assert_eq!(outcomes, ["fetch_failed", "access_denied"]);
+}
+
+#[tokio::test]
+async fn only_a_403_the_broker_would_not_retry_on_a_listing_means_lost_access() {
+    let scope = json!({"containers":["INBOX"]});
+    let throttled = json!({"provider_status":403,"code":"provider_rejected","retryable":true});
+    let denied = json!({"provider_status":403,"code":"provider_rejected"});
+    for (reply, attempts, lost_access) in [(throttled, 3, false), (denied, 1, true)] {
+        for (incremental, listing) in [(true, "users.history.list"), (false, "users.messages.list")]
+        {
+            let mut replies = vec![profile("9100"), profile("9100")];
+            replies.extend(std::iter::repeat_n(reply.clone(), attempts));
+            let server = Server::start("gmail", replies, scope.clone()).await;
+            let result = if incremental {
+                server.run_incremental(&Gmail, finished(1, "9000")).await
+            } else {
+                server.run(&Gmail).await
+            };
+            let Err(runner::Error::Connector(failure)) = result else {
+                panic!("{listing}: the run did not fail in the adapter");
+            };
+            assert_eq!(
+                matches!(failure, ConnectorError::Permission),
+                lost_access,
+                "{listing}: {failure}"
+            );
+            assert_eq!(server.operations().await.last().unwrap().0, listing);
+            assert!(server.events().await.is_empty());
+        }
+    }
 }
 
 #[tokio::test]
