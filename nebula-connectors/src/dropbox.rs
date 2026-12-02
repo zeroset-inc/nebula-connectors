@@ -240,24 +240,25 @@ impl Cursor {
     /// the feeds seeds no incremental run; an incremental run without room
     /// cannot continue, and a new inventory replaces it.
     fn fit(&mut self, complete_inventory: bool) -> Result<()> {
-        if complete_inventory && !self.fits()? {
-            self.feeds.clear();
+        if self.fits() {
+            return Ok(());
         }
-        if self.fits()? {
+        if !complete_inventory {
+            return Err(ConnectorError::CursorExpired);
+        }
+        self.feeds.clear();
+        if self.fits() {
             Ok(())
-        } else if complete_inventory {
-            Err(ConnectorError::Response)
         } else {
-            Err(ConnectorError::CursorExpired)
+            Err(ConnectorError::Response)
         }
     }
 
     /// Whether the runner can checkpoint the cursor, which it stores under its
     /// version.
-    fn fits(&self) -> Result<bool> {
-        let checkpoint = serde_json::to_vec(&json!({"version":CURSOR_VERSION,"value":self}))
-            .map_err(|_| ConnectorError::Response)?;
-        Ok(checkpoint.len() <= MAX_CURSOR_BYTES)
+    fn fits(&self) -> bool {
+        serde_json::to_vec(&json!({"version":CURSOR_VERSION,"value":self}))
+            .is_ok_and(|checkpoint| checkpoint.len() <= MAX_CURSOR_BYTES)
     }
 }
 
@@ -276,7 +277,7 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
         let rest = files.split_off(PAGE_SIZE);
         cursor.held = Some(Held {
             container,
-            files: rest.iter().map(compact).collect(),
+            files: rest,
         });
     }
     let observed_at_ms = observed_now()?;
@@ -307,13 +308,6 @@ async fn continue_listing(context: &Context, operation: &str, arguments: Value) 
         }
         result => result,
     }
-}
-
-fn listing_cursor(body: &Value) -> Result<&str> {
-    body["cursor"]
-        .as_str()
-        .filter(|cursor| !cursor.is_empty())
-        .ok_or(ConnectorError::Response)
 }
 
 /// Reads pages until one has files, every folder is read or the read would
@@ -377,7 +371,7 @@ async fn next_page(
                 }
                 // Subfolders are selected on their own, as Drive's are.
                 if tag == "file" {
-                    files.push(entry.clone());
+                    files.push(compact(entry));
                 }
             }
             _ => return Err(ConnectorError::Response),
@@ -386,11 +380,11 @@ async fn next_page(
     let has_more = listing["has_more"]
         .as_bool()
         .ok_or(ConnectorError::Response)?;
-    cursor.advance(
-        context.complete_inventory,
-        listing_cursor(&listing)?,
-        has_more,
-    )?;
+    let next = listing["cursor"]
+        .as_str()
+        .filter(|next| !next.is_empty())
+        .ok_or(ConnectorError::Response)?;
+    cursor.advance(context.complete_inventory, next, has_more)?;
     Ok(files)
 }
 
@@ -401,7 +395,7 @@ fn entry_id(entry: &Value) -> Result<&str> {
         .ok_or(ConnectorError::Response)
 }
 
-/// The fields a file's events read, so that held files stay small.
+/// The fields a file's events read, so that listed and held files stay small.
 fn compact(entry: &Value) -> Value {
     [
         "id",

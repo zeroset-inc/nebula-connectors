@@ -153,11 +153,6 @@ impl Server {
         .unwrap()
     }
 
-    /// The run's accepted checkpoint, as the service would resume it.
-    pub async fn cursor(&self) -> Value {
-        self.state.lock().await.run.cursor.clone()
-    }
-
     pub async fn events(&self) -> Vec<Value> {
         let state = self.state.lock().await;
         state

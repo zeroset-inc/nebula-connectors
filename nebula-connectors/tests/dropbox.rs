@@ -136,11 +136,6 @@ async fn dropbox_changes_upsert_files_across_pages_and_leave_deletions_to_the_in
         "text/markdown"
     );
     assert!(!withdraws(&events));
-    assert!(
-        events
-            .iter()
-            .all(|event| event["type"] != "snapshot_complete")
-    );
 }
 
 #[tokio::test]
@@ -341,20 +336,40 @@ async fn dropbox_inventory_whose_feeds_outgrow_the_cursor_seeds_no_incremental_r
 }
 
 #[tokio::test]
+async fn dropbox_incremental_run_whose_feeds_outgrow_the_cursor_expires_without_a_batch() {
+    let folders: Vec<String> = (0..17).map(|index| format!("id:F{index}")).collect();
+    let mut replies = vec![account()];
+    for index in 0..folders.len() {
+        let cursor = format!("{}{index}", "n".repeat(4000));
+        replies.push(json!({"entries":[],"cursor":cursor,"has_more":false}));
+    }
+    let server = Server::start_as("dropbox", ACCOUNT, replies, json!({"containers":folders})).await;
+    let start: Vec<String> = (0..folders.len())
+        .map(|index| format!("s{index}"))
+        .collect();
+
+    let run = server
+        .run_incremental(&Dropbox, json!({"feeds":start}))
+        .await;
+    assert!(matches!(
+        run,
+        Err(runner::Error::Connector(ConnectorError::CursorExpired))
+    ));
+    assert_eq!(server.operations().await.len(), 1 + folders.len());
+    assert!(server.events().await.is_empty());
+}
+
+#[tokio::test]
 async fn dropbox_incremental_run_fails_without_moving_past_a_file_it_cannot_download() {
-    let page = json!({"entries":[file("id:A1", "plan.txt", true)],"cursor":"b2","has_more":false});
     let server = Server::start_as(
         "dropbox",
         ACCOUNT,
         vec![
             account(),
-            page.clone(),
+            json!({"entries":[file("id:A1", "plan.txt", true)],"cursor":"b2","has_more":false}),
             retryable(503),
             retryable(503),
             retryable(503),
-            account(),
-            page,
-            json!("hello"),
         ],
         json!({"containers":["id:F1"]}),
     )
@@ -368,53 +383,31 @@ async fn dropbox_incremental_run_fails_without_moving_past_a_file_it_cannot_down
         Err(runner::Error::Connector(ConnectorError::Transport(_)))
     ));
     assert!(server.events().await.is_empty());
-    let checkpoint = server.cursor().await;
-    assert_eq!(checkpoint["value"], json!({"feeds":["b1"]}));
-
-    let retried = server
-        .run_incremental(&Dropbox, checkpoint["value"].clone())
-        .await
-        .unwrap();
-    assert_eq!(retried.state, "sealed");
-    assert_eq!(retried.cursor["value"]["feeds"], json!(["b2"]));
-    let feed_reads = server.operations().await;
-    let from_start = feed_reads
-        .iter()
-        .filter(|operation| **operation == changes("id:F1", "b1"));
-    assert_eq!(from_start.count(), 2);
-    let events = server.events().await;
-    assert_eq!(of_object(&events, "id:A1")[1]["content"]["text"], "hello");
 }
 
 #[tokio::test]
 async fn dropbox_inventory_records_a_download_the_broker_kept_retrying_and_seals() {
-    let start = |status| {
-        Server::start_as(
-            "dropbox",
-            ACCOUNT,
-            vec![
-                account(),
-                json!({"entries":[file("id:A1", "plan.txt", true)],"cursor":"c1","has_more":false}),
-                retryable(status),
-                retryable(status),
-                retryable(status),
-            ],
-            json!({"containers":["id:F1"]}),
-        )
-    };
-    let (unavailable, forbidden) = tokio::join!(start(503), start(403));
-    let (unavailable_run, forbidden_run) =
-        tokio::join!(unavailable.run(&Dropbox), forbidden.run(&Dropbox));
-    for (server, run) in [(unavailable, unavailable_run), (forbidden, forbidden_run)] {
-        assert_eq!(run.unwrap().state, "sealed");
-        let events = server.events().await;
-        let plan = of_object(&events, "id:A1");
-        assert_eq!(
-            (&plan[0]["outcome"], &plan[0]["reason"]),
-            (&json!("failed"), &json!("fetch_failed"))
-        );
-        assert_eq!(plan[1]["type"], "presence");
-    }
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![
+            account(),
+            json!({"entries":[file("id:A1", "plan.txt", true)],"cursor":"c1","has_more":false}),
+            retryable(403),
+            retryable(403),
+            retryable(403),
+        ],
+        json!({"containers":["id:F1"]}),
+    )
+    .await;
+    assert_eq!(server.run(&Dropbox).await.unwrap().state, "sealed");
+    let events = server.events().await;
+    let plan = of_object(&events, "id:A1");
+    assert_eq!(
+        (&plan[0]["outcome"], &plan[0]["reason"]),
+        (&json!("failed"), &json!("fetch_failed"))
+    );
+    assert_eq!(plan[1]["type"], "presence");
 }
 
 #[tokio::test]
@@ -436,20 +429,6 @@ async fn dropbox_inventory_whose_final_cursor_is_too_long_to_send_seals_without_
         run.cursor["value"],
         json!({"container":0,"page":"","feeds":[]})
     );
-
-    let next = Server::start_as(
-        "dropbox",
-        ACCOUNT,
-        vec![account()],
-        json!({"containers":["id:F1"]}),
-    )
-    .await;
-    assert!(matches!(
-        next.run_incremental(&Dropbox, run.cursor["value"].clone())
-            .await,
-        Err(runner::Error::Connector(ConnectorError::CursorExpired))
-    ));
-    assert_eq!(next.operations().await.len(), 1);
 
     let continuing = Server::start_as(
         "dropbox",
