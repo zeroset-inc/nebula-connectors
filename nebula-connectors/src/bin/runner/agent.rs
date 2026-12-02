@@ -508,7 +508,6 @@ mod tests {
         response::{IntoResponse, Response},
         routing::post,
     };
-    use nebula_connector_sdk::connector::Capabilities;
     use std::sync::{Arc, Mutex};
 
     const BOTH: &str = "cursor_versions,incremental_providers";
@@ -548,20 +547,10 @@ mod tests {
         }
     }
     fn specification(provider: &str, cursor_version: u32, incremental: bool) -> Specification {
-        Specification {
-            provider: provider.into(),
-            version: "1".into(),
-            cursor_version,
-            config_schema: json!({"type":"object"}),
-            capabilities: Capabilities {
-                managed: true,
-                incremental,
-                complete_inventory: true,
-                permissions: false,
-                original_files: false,
-                supported_filters: vec!["container".into()],
-            },
-        }
+        let mut specification = super::super::connector(provider).unwrap().specification();
+        specification.cursor_version = cursor_version;
+        specification.capabilities.incremental = incremental;
+        specification
     }
     async fn send_polls(
         specifications: Vec<Specification>,
@@ -641,19 +630,22 @@ mod tests {
             vec![specification("outlook", 2, true)],
             &[
                 Reply::Plain,
-                Reply::Listing("incremental_cursor_versions"),
                 Reply::Listing("cursor_versions"),
                 Reply::Listing("incremental_providers"),
                 Reply::Plain,
             ],
         )
         .await;
-        let probe = json!({"providers":["outlook"],"limit":0,"wait_seconds":0});
-        let plain = json!({"providers":["outlook"],"limit":4,"wait_seconds":30});
-        assert_eq!(polls[0], (probe, Outcome::Polled));
-        for poll in &polls[1..] {
-            assert_eq!(poll, &(plain.clone(), Outcome::Polled));
-        }
+        let (probe, plain, _) = outlook_polls();
+        assert_eq!(
+            polls,
+            [
+                (probe, Outcome::Polled),
+                (plain.clone(), Outcome::Polled),
+                (plain.clone(), Outcome::Polled),
+                (plain, Outcome::Polled),
+            ]
+        );
     }
 
     fn outlook_polls() -> (Value, Value, Value) {

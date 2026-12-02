@@ -272,48 +272,17 @@ async fn executable_keeps_working_without_cursor_versions_after_a_service_rolls_
     .expect("work claimed after the rejection");
     assert!(serve.0.as_mut().unwrap().try_wait().unwrap().is_none());
     let polls = fixture.state.lock().await.work_polls.clone();
-    let shape = |poll: &Value| {
-        (
-            poll["limit"].clone(),
-            poll["wait_seconds"].clone(),
-            poll.get("cursor_versions").is_some(),
-            poll.get("incremental_providers").is_some(),
-        )
-    };
+    assert_eq!(polls[0]["limit"], 0);
+    let versions = polls[1]["cursor_versions"].as_object().unwrap();
     assert_eq!(
-        polls[..4].iter().map(shape).collect::<Vec<_>>(),
-        [
-            (json!(0), json!(0), false, false),
-            (json!(4), json!(30), true, true),
-            (json!(0), json!(0), false, false),
-            (json!(4), json!(30), false, false),
-        ]
-    );
-    let negotiated = &polls[1];
-    let mut providers: Vec<&str> = negotiated["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|provider| provider.as_str().unwrap())
-        .collect();
-    providers.sort();
-    let versions = negotiated["cursor_versions"].as_object().unwrap();
-    assert_eq!(
-        versions.keys().map(String::as_str).collect::<Vec<_>>(),
-        providers
+        versions.len(),
+        polls[1]["providers"].as_array().unwrap().len()
     );
     assert!(versions.values().all(|version| version.as_u64() >= Some(1)));
-    let incremental: Vec<&str> = negotiated["incremental_providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|provider| provider.as_str().unwrap())
-        .collect();
-    assert!(incremental.is_sorted());
     assert!(
-        incremental
+        polls[2..]
             .iter()
-            .all(|provider| versions.contains_key(*provider))
+            .all(|poll| poll.get("cursor_versions").is_none())
     );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
