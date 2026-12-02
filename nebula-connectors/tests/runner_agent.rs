@@ -2,6 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
+    response::{AppendHeaders, IntoResponse, Response},
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -48,6 +49,9 @@ struct Observed {
     token_attempts: usize,
     runs: Vec<String>,
     assigned: bool,
+    work_polls: Vec<Value>,
+    lists_cursor_versions: bool,
+    rejection_rolls_back: bool,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -68,6 +72,9 @@ impl Fixture {
             token_attempts: 0,
             runs: vec![],
             assigned: false,
+            work_polls: vec![],
+            lists_cursor_versions: false,
+            rejection_rolls_back: false,
         }));
         let router=Router::new().route("/v1/runner-pairings",post(||async{Json(json!({"pairing_id":"rp_one","user_code":"BCDF-GHJK","expires_in":600,"interval":1}))}))
         .route("/v1/runner-pairings/{pairing}/token",post(pair))
@@ -160,18 +167,38 @@ async fn token(
         Json(json!({"access_token":"nra_poll","expires_in":expires_in})),
     )
 }
-async fn work(State(state): State<Arc<Mutex<Observed>>>, Json(body): Json<Value>) -> Json<Value> {
+async fn work(State(state): State<Arc<Mutex<Observed>>>, Json(body): Json<Value>) -> Response {
     assert_eq!(body["protocol_version"], 1);
     let mut state = state.lock().await;
-    if !state.assigned {
+    state.work_polls.push(body.clone());
+    let rejected = body.get("cursor_versions").is_some();
+    if rejected && state.rejection_rolls_back {
+        state.lists_cursor_versions = false;
+    }
+    let fields = AppendHeaders(state.lists_cursor_versions.then_some((
+        "Runner-Poll-Fields",
+        "cursor_versions,incremental_providers",
+    )));
+    if rejected {
+        return (
+            StatusCode::BAD_REQUEST,
+            [("Retry-After", "1")],
+            fields,
+            Json(json!({"code":"invalid_request"})),
+        )
+            .into_response();
+    }
+    if !state.assigned && body["limit"] != 0 {
         state.assigned = true;
-        return Json(
+        return (fields, Json(
             json!({"assignments":(["one","two"].into_iter().map(|connection|json!({"workspace_id":"w","collection_id":"c","connection_id":connection,"run_id":format!("run_{connection}"),"scan_id":format!("scan_{connection}"),"complete_inventory":true,"reason":"triggered","run_token":"nrg_private"})).collect::<Vec<_>>())}),
-        );
+        )).into_response();
     }
     drop(state);
-    tokio::time::sleep(Duration::from_secs(30)).await;
-    Json(json!({"assignments":[]}))
+    if body["wait_seconds"] != 0 {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    (fields, Json(json!({"assignments":[]}))).into_response()
 }
 async fn connection(Path(id): Path<String>) -> Json<Value> {
     Json(
@@ -225,4 +252,89 @@ async fn executable_recovers_pairing_and_rotation_and_runs_multiple_connections(
     let mut runs = fixture.state.lock().await.runs.clone();
     runs.sort();
     assert_eq!(runs, ["run_one", "run_two"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_keeps_working_without_cursor_versions_after_a_service_rolls_back() {
+    let fixture = Fixture::new().await;
+    assert!(fixture.command("pair").finish().await.status.success());
+    {
+        let mut state = fixture.state.lock().await;
+        state.lists_cursor_versions = true;
+        state.rejection_rolls_back = true;
+    }
+    let mut serve = fixture.command("serve");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fixture.state.lock().await.runs.len() != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("work claimed after the rejection");
+    assert!(serve.0.as_mut().unwrap().try_wait().unwrap().is_none());
+    let polls = fixture.state.lock().await.work_polls.clone();
+    let shape = |poll: &Value| {
+        (
+            poll["limit"].clone(),
+            poll["wait_seconds"].clone(),
+            poll.get("cursor_versions").is_some(),
+            poll.get("incremental_providers").is_some(),
+        )
+    };
+    assert_eq!(
+        polls[..4].iter().map(shape).collect::<Vec<_>>(),
+        [
+            (json!(0), json!(0), false, false),
+            (json!(4), json!(30), true, true),
+            (json!(0), json!(0), false, false),
+            (json!(4), json!(30), false, false),
+        ]
+    );
+    let negotiated = &polls[1];
+    let mut providers: Vec<&str> = negotiated["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider.as_str().unwrap())
+        .collect();
+    providers.sort();
+    let versions = negotiated["cursor_versions"].as_object().unwrap();
+    assert_eq!(
+        versions.keys().map(String::as_str).collect::<Vec<_>>(),
+        providers
+    );
+    assert!(versions.values().all(|version| version.as_u64() >= Some(1)));
+    let incremental: Vec<&str> = negotiated["incremental_providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider.as_str().unwrap())
+        .collect();
+    assert!(incremental.is_sorted());
+    assert!(
+        incremental
+            .iter()
+            .all(|provider| versions.contains_key(*provider))
+    );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_stops_with_the_rejection_when_the_service_still_lists_cursor_versions() {
+    let fixture = Fixture::new().await;
+    assert!(fixture.command("pair").finish().await.status.success());
+    fixture.state.lock().await.lists_cursor_versions = true;
+    let output = fixture.command("serve").finish().await;
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "runner_request_rejected_400\n"
+    );
+    let state = fixture.state.lock().await;
+    assert!(state.runs.is_empty());
+    assert_eq!(
+        state
+            .work_polls
+            .iter()
+            .map(|poll| (poll["limit"].clone(), poll.get("cursor_versions").is_some()))
+            .collect::<Vec<_>>(),
+        [(json!(0), false), (json!(4), true), (json!(0), false)]
+    );
 }

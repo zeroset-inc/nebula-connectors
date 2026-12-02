@@ -82,7 +82,14 @@ pub async fn run(
     {
         return Err(Error::Configuration);
     }
-    let cursor = decode_cursor(&run.cursor, spec.cursor_version)?;
+    let cursor = match decode_cursor(&run.cursor, spec.cursor_version) {
+        Ok(cursor) => cursor,
+        Err(error) => {
+            let deadline = Instant::now() + FAILURE_REPORT_TIMEOUT;
+            report(&service, &run, &ConnectorError::CursorExpired, deadline).await;
+            return Err(error);
+        }
+    };
     if run.state == "sealed" {
         return Ok(run);
     }
@@ -119,12 +126,16 @@ pub async fn run(
     if let Err(Error::Connector(failure)) = &result
         && now < run_deadline
     {
-        // Older services have no failure route; preserve the provider error and
-        // let lease expiry recover ownership if reporting is unavailable.
         let deadline = run_deadline.min(now + FAILURE_REPORT_TIMEOUT);
-        let _ = tokio::time::timeout_at(deadline, service.fail(&context.run, failure)).await;
+        report(&service, &context.run, failure, deadline).await;
     }
     result
+}
+
+/// Older services have no failure route; callers keep their own error, and
+/// lease expiry recovers ownership if reporting is unavailable.
+async fn report(service: &Client, run: &Run, failure: &ConnectorError, deadline: Instant) {
+    let _ = tokio::time::timeout_at(deadline, service.fail(run, failure)).await;
 }
 
 fn decode_cursor(value: &Value, version: u32) -> Result<Value, Error> {

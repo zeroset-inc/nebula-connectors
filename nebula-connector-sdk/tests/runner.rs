@@ -304,7 +304,7 @@ async fn lease_renewal_runs_during_blocked_provider_read_and_fencing_cancels_it(
 }
 
 #[tokio::test]
-async fn mismatched_cursor_version_stops_before_provider_work() {
+async fn mismatched_cursor_version_reports_an_expired_cursor_before_provider_work() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = client(&listener);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -318,8 +318,22 @@ async fn mismatched_cursor_version_stops_before_provider_work() {
         let mut initial = run();
         initial.cursor = json!({"version":2,"value":{"next":"opaque"}});
         respond_start(&listener, &initial);
+        let (mut stream, _) = accept(&listener);
+        let (path, body) = request(&mut stream);
+        assert!(path.starts_with("POST "));
+        assert!(path.contains("/runs/run/fail "));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"fence":1,"code":"provider_cursor_expired"})
+        );
+        respond(&mut stream, 200, r#"{"state":"expired"}"#);
     });
-    let result = runner::run(&reader, client, "run", "scan", true).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        runner::run(&reader, client, "run", "scan", true),
+    )
+    .await
+    .unwrap();
     server.join().unwrap();
     assert!(matches!(result, Err(runner::Error::CursorVersion)));
     assert!(seen.lock().unwrap().is_empty());
