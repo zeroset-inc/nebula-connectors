@@ -34,9 +34,9 @@ pub struct StateData {
 }
 
 /// A stand-in Nebula service. Each provider request takes the next reply; a
-/// reply with `provider_status` becomes the broker's provider failure. A
-/// transfer is answered by filename, and stores a 1 KiB original unless told
-/// otherwise.
+/// reply with `provider_status` becomes the broker's provider failure, with
+/// the reply's `retryable` and `retry_after_seconds`. A transfer is answered
+/// by filename, and stores a 1 KiB original unless told otherwise.
 pub struct Server {
     address: std::net::SocketAddr,
     pub state: Arc<Mutex<StateData>>,
@@ -98,6 +98,7 @@ impl Server {
             )
             .route(&format!("{base}/runs/run/transfers"), post(transfer))
             .route(&format!("{base}/runs/run/batches"), post(accept))
+            .route(&format!("{base}/runs/run/complete"), post(complete))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -134,6 +135,27 @@ impl Server {
         )
         .await
         .unwrap()
+    }
+
+    /// Runs an incremental scan that continues from the adapter's `cursor`.
+    pub async fn run_incremental(
+        &self,
+        connector: &dyn Connector,
+        cursor: Value,
+    ) -> Result<Run, runner::Error> {
+        self.state.lock().await.run.cursor =
+            json!({"version":connector.specification().cursor_version,"value":cursor});
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            runner::run(connector, self.client(), "run", "scan", false),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The run's accepted checkpoint, as the service would resume it.
+    pub async fn cursor(&self) -> Value {
+        self.state.lock().await.run.cursor.clone()
     }
 
     pub async fn events(&self) -> Vec<Value> {
@@ -236,7 +258,8 @@ async fn provider(
             StatusCode::BAD_GATEWAY,
             Json(
                 json!({"attempt_id":request["id"],"provider_status":status,"code":body["code"],
-                "retryable":false,"retry_after_seconds":0}),
+                "retryable":body["retryable"].as_bool().unwrap_or(false),
+                "retry_after_seconds":body["retry_after_seconds"].as_u64().unwrap_or(0)}),
             ),
         )
             .into_response();
@@ -310,6 +333,11 @@ async fn accept(
     state.batches.push(batch.clone());
     Json(json!({"batch_id":batch["batch_id"],"sequence":batch["sequence"],"fence":batch["fence"],
         "sha256":"0".repeat(64),"changes":events.iter().filter_map(|e|e.get("change_id")).collect::<Vec<_>>()})).into_response()
+}
+
+async fn complete(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
+    state.lock().await.run.state = "sealed".into();
+    Json(json!({"state":"sealed"}))
 }
 
 pub fn of_object<'a>(events: &'a [Value], object: &str) -> Vec<&'a Value> {
