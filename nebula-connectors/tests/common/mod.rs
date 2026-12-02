@@ -153,11 +153,6 @@ impl Server {
         .unwrap()
     }
 
-    /// The versioned cursor the service holds for the run.
-    pub async fn cursor(&self) -> Value {
-        self.state.lock().await.run.cursor.clone()
-    }
-
     pub async fn events(&self) -> Vec<Value> {
         let state = self.state.lock().await;
         state

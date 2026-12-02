@@ -18,8 +18,8 @@ use crate::{
     google::validate_account,
 };
 
-/// Messages per inventory page, and history records and changed messages per
-/// incremental page. Each message costs two events and up to `MAX_TEXT_BYTES`
+/// Messages per inventory page, and changed messages per incremental page.
+/// Each message costs two events and up to `MAX_TEXT_BYTES`
 /// of content, so four keep a page within the runner's 1 MiB batch.
 const PAGE_SIZE: usize = 4;
 /// History records requested per page, from most to fewest. One history
@@ -284,10 +284,9 @@ async fn history_page(
     labels: &[String],
     mut position: Position,
 ) -> Result<Page> {
-    let Some(label) = labels.get(position.labels.container) else {
-        position.since.clear();
-        return page(position, vec![], true);
-    };
+    let label = labels
+        .get(position.labels.container)
+        .ok_or(ConnectorError::Response)?;
     let listing = read_history(context, label, &mut position).await?;
     let changes = changes(&listing, label, position.records)?;
     let start = position.change.min(changes.len());
@@ -316,8 +315,8 @@ async fn history_page(
 /// complete inventory. A failure the broker would retry, including a quota
 /// 403, fails the run before its page is accepted.
 async fn read_history(context: &Context, label: &str, position: &mut Position) -> Result<Value> {
-    let largest = if position.change == 0 {
-        PAGE_SIZE
+    let largest = if position.records == 0 {
+        HISTORY_PAGE_SIZES[0]
     } else {
         position.records
     };

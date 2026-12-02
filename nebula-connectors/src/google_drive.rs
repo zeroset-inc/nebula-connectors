@@ -239,7 +239,8 @@ enum Fetched {
 }
 
 /// Google answers some rate limits with 403, which the broker marks
-/// retryable, so only a 401 or 403 it would not retry means lost access.
+/// retryable, so a retryable failure fails only this file and a 403 means
+/// access denied only when the broker would not retry it.
 async fn fetch(context: &Context, file: &File, text: &Text, max_bytes: u64) -> Result<Fetched> {
     let mut arguments = json!({"file":file.id});
     if let Some(export) = text.export {
