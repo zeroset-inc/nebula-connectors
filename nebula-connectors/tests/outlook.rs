@@ -1,5 +1,10 @@
 mod common;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use common::{Server, of_object};
 use nebula_connectors::outlook::Outlook;
 use serde_json::{Value, json};
@@ -29,10 +34,13 @@ fn largest_body() -> String {
 /// Graph behind the broker for one mail folder. It lists the folder in order
 /// by `$skip` and `$top` as the catalog's `messages.list` permits, and fails
 /// a page with bodies that is over the catalog's response limit, or that
-/// holds a message Graph cannot render, as the broker would.
+/// holds a message Graph cannot render, as the broker would: a Graph server
+/// error and a throttled request may be retried, an oversized response not.
 struct Mailbox {
     messages: Vec<Value>,
     unrenderable: Vec<&'static str>,
+    throttled: bool,
+    refusals: Arc<AtomicUsize>,
     rule: Value,
 }
 
@@ -50,8 +58,15 @@ impl Mailbox {
         Self {
             messages,
             unrenderable: vec![],
+            throttled: false,
+            refusals: Arc::default(),
             rule,
         }
+    }
+
+    fn refuse(&self, failure: Value) -> Value {
+        self.refusals.fetch_add(1, Ordering::Relaxed);
+        failure
     }
 
     fn answer(&self, request: &Value) -> Value {
@@ -73,6 +88,10 @@ impl Mailbox {
         ) else {
             return refused;
         };
+        if self.throttled {
+            return self.refuse(json!({"provider_status":429,"code":"provider_rejected",
+                "retryable":true,"retry_after_seconds":300}));
+        }
         let skip = arguments["skip"]
             .as_str()
             .map_or(0, |skip| skip.parse::<usize>().unwrap());
@@ -95,7 +114,9 @@ impl Mailbox {
                 .iter()
                 .any(|message| self.unrenderable.contains(&message["id"].as_str().unwrap()))
         {
-            return json!({"provider_status":500,"code":"provider_rejected"});
+            return self.refuse(
+                json!({"provider_status":500,"code":"provider_rejected","retryable":true}),
+            );
         }
         let mut listing = json!({"value":page});
         if skip + top < self.messages.len() {
@@ -108,7 +129,7 @@ impl Mailbox {
         if serde_json::to_vec(&listing).unwrap().len() as u64
             > self.rule["max_response_bytes"].as_u64().unwrap()
         {
-            return json!({"provider_status":200,"code":"response_limit"});
+            return self.refuse(json!({"provider_status":200,"code":"response_limit"}));
         }
         listing
     }
@@ -239,13 +260,24 @@ async fn a_page_over_the_response_limit_is_read_in_smaller_pages() {
         .collect();
     assert_eq!(tops[..3], ["48", "24", "12"]);
     assert_eq!(tops.len(), 5, "{tops:?}");
+    let skips: Vec<Option<&str>> = operations
+        .iter()
+        .skip(1)
+        .map(|(_, arguments)| arguments["skip"].as_str())
+        .collect();
+    let fourth: usize = tops[3].parse().unwrap();
+    assert!(fourth < 12, "{tops:?}");
+    assert_eq!(skips[..4], [None, None, None, Some("12")]);
+    assert_eq!(skips[4], Some((12 + fourth).to_string().as_str()));
 }
 
 #[tokio::test]
 async fn a_message_over_the_response_limit_is_skipped_and_the_rest_are_read() {
     let mut folder = messages(120, "Revenue up 4%");
     folder[70]["body"]["content"] = "x".repeat(3 << 20).into();
-    let server = inbox(Mailbox::new(folder.clone())).await;
+    let mailbox = Mailbox::new(folder.clone());
+    let refusals = mailbox.refusals.clone();
+    let server = inbox(mailbox).await;
 
     assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
     let events = server.events().await;
@@ -270,13 +302,15 @@ async fn a_message_over_the_response_limit_is_skipped_and_the_rest_are_read() {
     );
     let requests = server.operations().await.len();
     assert!(requests < folder.len() / 4, "{requests} requests");
+    assert_eq!(refusals.load(Ordering::Relaxed), 6);
 }
 
 #[tokio::test]
 async fn a_message_graph_cannot_render_is_observed_as_failed_and_the_rest_are_read() {
-    let folder = messages(100, "Revenue up 4%");
+    let folder = messages(60, "Revenue up 4%");
     let mut mailbox = Mailbox::new(folder.clone());
     mailbox.unrenderable = vec!["AAMk30="];
+    let refusals = mailbox.refusals.clone();
     let server = inbox(mailbox).await;
 
     assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
@@ -290,6 +324,71 @@ async fn a_message_graph_cannot_render_is_observed_as_failed_and_the_rest_are_re
         (failed[0]["outcome"].as_str(), failed[0]["reason"].as_str()),
         (Some("failed"), Some("fetch_failed"))
     );
+    // Five sizes above one are asked once each; the message alone is asked
+    // three times, a second apart and then two, before it is given up.
+    assert_eq!(refusals.load(Ordering::Relaxed), 8);
+}
+
+#[tokio::test]
+async fn a_throttled_listing_is_not_asked_for_at_a_smaller_size() {
+    let mut mailbox = Mailbox::new(messages(60, "Revenue up 4%"));
+    mailbox.throttled = true;
+    let server = inbox(mailbox).await;
+
+    assert!(server.run(&Outlook).await.is_err());
+    let operations = server.operations().await;
+    assert_eq!(operations.len(), 2);
+    assert_eq!(operations[1].1["top"], "48");
+    assert!(server.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_checkpoint_from_0_4_2_resumes_at_its_page() {
+    let folder = messages(10, "Revenue up 4%");
+    let server = inbox(Mailbox::new(folder.clone())).await;
+    server
+        .resume_from(json!({"version":1,"value":{"container":0,"page":"skip=4"}}))
+        .await;
+
+    assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
+    assert_eq!(server.operations().await[1].1["skip"], "4");
+    let events = server.events().await;
+    for (index, message) in folder.iter().enumerate() {
+        let id = message["id"].as_str().unwrap();
+        assert_eq!(upserts(&events, id), usize::from(index >= 4), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn mid_sized_messages_fill_one_batch_a_page_after_the_first() {
+    let folder = messages(92, &"Revenue up 4%. ".repeat(1334));
+    let server = inbox(Mailbox::new(folder.clone())).await;
+
+    assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
+    let events = server.events().await;
+    for message in &folder {
+        let id = message["id"].as_str().unwrap();
+        assert_eq!(upserts(&events, id), 1, "{id}");
+    }
+    // The first page of 48 does not fit one batch and is listed twice. Every
+    // later page asks for what one batch held, and is listed once.
+    let operations = server.operations().await;
+    let pages: Vec<(&str, Option<&str>)> = operations
+        .iter()
+        .skip(1)
+        .map(|(_, arguments)| {
+            (
+                arguments["top"].as_str().unwrap(),
+                arguments["skip"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(pages[..2], [("48", None), ("48", None)]);
+    let later: Vec<&str> = pages[2..].iter().map(|(_, skip)| skip.unwrap()).collect();
+    let mut once = later.clone();
+    once.dedup();
+    assert_eq!(later, once, "{pages:?}");
+    assert!(pages[2].0.parse::<usize>().unwrap() < 48, "{pages:?}");
 }
 
 #[tokio::test]

@@ -46,6 +46,18 @@ pub(crate) async fn broker_read_bounded(
     arguments: Value,
     max_bytes: Option<u64>,
 ) -> std::result::Result<ProviderResponse, ClientError> {
+    broker_read_unless(context, operation, arguments, max_bytes, |_| false).await
+}
+
+/// As `broker_read_bounded`, except that a failure `settled` accepts is
+/// returned at once: the caller has its own answer to it.
+pub(crate) async fn broker_read_unless(
+    context: &Context,
+    operation: &str,
+    arguments: Value,
+    max_bytes: Option<u64>,
+    settled: impl Fn(&ClientError) -> bool,
+) -> std::result::Result<ProviderResponse, ClientError> {
     for attempt in 0..ATTEMPTS {
         let answer = context
             .service
@@ -61,6 +73,9 @@ pub(crate) async fn broker_read_bounded(
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
+        if settled(&error) {
+            return Err(error);
+        }
         match retry_pause(&error, attempt) {
             Some(pause) if attempt + 1 < ATTEMPTS && pause <= LONGEST_PAUSE => {
                 tokio::time::sleep(pause).await;

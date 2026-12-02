@@ -37,7 +37,8 @@ pub struct StateData {
 }
 
 /// A stand-in Nebula service. Each provider request takes the next reply; a
-/// reply with `provider_status` becomes the broker's provider failure. A
+/// reply with `provider_status` becomes the broker's provider failure, not
+/// retryable unless it says `retryable` or gives `retry_after_seconds`. A
 /// transfer is answered by filename, and stores a 1 KiB original unless told
 /// otherwise.
 pub struct Server {
@@ -251,7 +252,8 @@ async fn provider(
             StatusCode::BAD_GATEWAY,
             Json(
                 json!({"attempt_id":request["id"],"provider_status":status,"code":body["code"],
-                "retryable":false,"retry_after_seconds":0}),
+                "retryable":body["retryable"].as_bool().unwrap_or(false),
+                "retry_after_seconds":body["retry_after_seconds"].as_u64().unwrap_or(0)}),
             ),
         )
             .into_response();

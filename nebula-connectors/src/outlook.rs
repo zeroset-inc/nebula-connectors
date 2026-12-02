@@ -11,7 +11,7 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read, observed_now, request},
+    common::{Cursor, Response, Result, broker_read_unless, observed_now, request},
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
@@ -22,6 +22,9 @@ const _: () = assert!(PAGE_SIZE * 2 <= ProtocolLimits::V1.max_batch_events - 2);
 /// Encoded events one page may hold: the runner's batch less its largest
 /// checkpoint and its envelope.
 const PAGE_EVENT_BYTES: usize = MAX_BATCH_BYTES - MAX_CURSOR_BYTES - 1024;
+/// What a listing is sized to return: half the catalog's response limit,
+/// which leaves room for a page whose messages are larger than the last one's.
+const LISTING_TARGET_BYTES: usize = 1 << 20;
 const MAX_TEXT_BYTES: usize = 96 << 10;
 const MAX_ENCODED_TEXT: usize = 200 << 10;
 const REPRESENTATION: &str = "outlook-message-v1";
@@ -187,8 +190,9 @@ enum Unreadable {
 
 struct Listing {
     body: Value,
-    /// How many messages to ask the folder's next page for.
-    next_top: usize,
+    bytes: usize,
+    /// The most the folder's next page may ask for.
+    largest_next: usize,
     unreadable: Option<Unreadable>,
 }
 
@@ -234,7 +238,11 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
         read += 1;
     }
     if read == messages.len() {
-        position.advance(next_page(&listing.body)?.as_ref(), listing.next_top)?;
+        let fitting = fitting(messages.len(), listing.bytes, read - resumed, bytes);
+        position.advance(
+            next_page(&listing.body)?.as_ref(),
+            fitting.min(listing.largest_next),
+        )?;
     } else if read > resumed {
         position.after = messages[read - 1]["id"]
             .as_str()
@@ -263,50 +271,72 @@ fn unread_from(messages: &[Value], after: &str) -> usize {
 /// is asked for again at half the size. A single message that still cannot be
 /// returned is listed without its body, to be observed as skipped or failed.
 ///
-/// The next page is sized to fill one batch at the size of the messages just
-/// listed. After a page had to shrink it grows no further, so the search for
-/// one unreadable message halves each time instead of starting over.
+/// A size above one is asked once: the next size down is its second attempt.
+/// Only a single message gets the attempts every read gets, since a failure
+/// that passes would otherwise cost the message its text for this scan.
+///
+/// After a page had to shrink the next one grows no further, so the search
+/// for one unreadable message halves each time instead of starting over.
 async fn list(context: &Context, folder: &str, position: &mut Position) -> Result<Listing> {
     let mut largest_next = PAGE_SIZE;
     loop {
+        let top = position.top();
         let arguments = listing_arguments(folder, FIELDS, position)?;
-        let failure = match broker_read(context, "messages.list", arguments).await {
-            Ok(response) => {
-                let messages = response.body["value"].as_array().map_or(0, Vec::len);
-                let bytes = usize::try_from(response.byte_length).unwrap_or(usize::MAX);
-                let fitting = match (messages, bytes) {
-                    (0, _) | (_, 0) => PAGE_SIZE,
-                    _ => messages.saturating_mul(PAGE_EVENT_BYTES) / bytes,
-                };
-                return Ok(Listing {
-                    next_top: fitting.clamp(1, largest_next),
-                    body: response.body,
-                    unreadable: None,
-                });
-            }
-            Err(ClientError::Provider(failure)) if smaller_page_may_succeed(&failure) => failure,
-            Err(ClientError::Provider(failure))
-                if matches!(failure.provider_status, 401 | 403 | 404) =>
-            {
-                return Err(ConnectorError::Permission);
-            }
-            Err(error) => return Err(error.into()),
+        let halved_instead = |error: &ClientError| {
+            top > 1
+                && matches!(error, ClientError::Provider(failure) if smaller_page_may_succeed(failure))
         };
-        if position.top() > 1 {
-            largest_next = position.top() / 2;
+        let failure =
+            match broker_read_unless(context, "messages.list", arguments, None, halved_instead)
+                .await
+            {
+                Ok(response) => {
+                    return Ok(Listing {
+                        bytes: usize::try_from(response.byte_length).unwrap_or(usize::MAX),
+                        body: response.body,
+                        largest_next,
+                        unreadable: None,
+                    });
+                }
+                Err(ClientError::Provider(failure)) if smaller_page_may_succeed(&failure) => {
+                    failure
+                }
+                Err(ClientError::Provider(failure))
+                    if matches!(failure.provider_status, 401 | 403 | 404) =>
+                {
+                    return Err(ConnectorError::Permission);
+                }
+                Err(error) => return Err(error.into()),
+            };
+        if top > 1 {
+            largest_next = top / 2;
             position.top = Some(largest_next);
             continue;
         }
         let arguments = listing_arguments(folder, FIELDS_WITHOUT_BODY, position)?;
         return Ok(Listing {
             body: request(context, "messages.list", arguments).await?,
-            next_top: 1,
+            bytes: 0,
+            largest_next: 1,
             unreadable: Some(match failure.code {
                 ProviderFailureCode::ResponseLimit => Unreadable::OverResponseLimit,
                 _ => Unreadable::Failed,
             }),
         });
     }
+}
+
+/// How many messages to ask the next page for: as many as fill one batch at
+/// the encoded size of the ones just sent, and no more than a listing is
+/// sized to return at the size they were listed in.
+fn fitting(listed: usize, listed_bytes: usize, sent: usize, sent_bytes: usize) -> usize {
+    let within = |budget: usize, messages: usize, bytes: usize| match (messages, bytes) {
+        (0, _) | (_, 0) => PAGE_SIZE,
+        _ => budget.saturating_mul(messages) / bytes,
+    };
+    within(PAGE_EVENT_BYTES, sent, sent_bytes)
+        .min(within(LISTING_TARGET_BYTES, listed, listed_bytes))
+        .clamp(1, PAGE_SIZE)
 }
 
 fn listing_arguments(folder: &str, select: &str, position: &Position) -> Result<Value> {
@@ -476,5 +506,33 @@ mod tests {
         assert_eq!(unread_from(&page, "B"), 2);
         assert_eq!(unread_from(&page, "C"), 3);
         assert_eq!(unread_from(&page, "Z"), 0);
+    }
+
+    #[test]
+    fn the_next_page_is_sized_from_the_events_sent_and_the_bytes_listed() {
+        assert_eq!(fitting(48, 120_000, 48, 210_000), 48);
+        // 48 messages of 20 KB list in 984 KB, but their events take 22.4 KB
+        // each, so one batch held 43 of them.
+        assert_eq!(fitting(48, 984_000, 43, 963_200), 43);
+        // Bodies over the text cap are listed and not sent.
+        assert_eq!(fitting(12, 1_284_000, 12, 18_000), 9);
+        assert_eq!(fitting(1, 1_900_000, 1, 1_000), 1);
+        assert_eq!(fitting(0, 300, 0, 0), 48);
+    }
+
+    #[test]
+    fn a_listing_is_sized_to_half_the_catalog_response_limit() {
+        let catalog: Value =
+            serde_json::from_str(include_str!("../policies/outlook-v1.json")).unwrap();
+        let listing = catalog["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|operation| operation["id"] == "messages.list")
+            .unwrap();
+        assert_eq!(
+            listing["max_response_bytes"].as_u64(),
+            Some(2 * LISTING_TARGET_BYTES as u64)
+        );
     }
 }
