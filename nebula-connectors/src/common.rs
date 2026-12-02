@@ -239,13 +239,19 @@ impl Cursor {
     pub(crate) fn parse(value: &Value, containers: usize) -> Result<Self> {
         let cursor: Self =
             serde_json::from_value(value.clone()).map_err(|_| ConnectorError::CursorExpired)?;
-        if cursor.container > containers
-            || cursor.page.len() > 4096
-            || cursor.container == containers && !cursor.page.is_empty()
+        cursor.within(containers)?;
+        Ok(cursor)
+    }
+
+    /// Checks a cursor decoded as part of a provider's own cursor.
+    pub(crate) fn within(&self, containers: usize) -> Result<()> {
+        if self.container > containers
+            || self.page.len() > 4096
+            || self.container == containers && !self.page.is_empty()
         {
             return Err(ConnectorError::CursorExpired);
         }
-        Ok(cursor)
+        Ok(())
     }
 
     /// Moves to the next container once the provider has no further page.
