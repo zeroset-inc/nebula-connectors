@@ -65,10 +65,13 @@ incremental completion cannot authorize absence reconciliation.
 An incremental connector sets `capabilities.incremental` and raises
 `cursor_version`, so the service never continues from a cursor an older
 connector wrote. Every complete inventory must end with a cursor that can start
-an incremental run: the provider's change-feed position, captured before the
-listing began and carried through each intermediate page cursor. An incremental
-run emits upserts for changed items in scope and `withdraw` events for the
-deletions and scope exits the feed reports. When the provider rejects the
+an incremental run: a change-feed position that misses no change made after the
+listing began. Capture it before the listing and carry it through each
+intermediate page cursor, unless the provider documents the listing's final
+cursor as continuing with later changes. An incremental run emits upserts for
+changed items in scope. It emits `withdraw` events only for deletions and scope
+exits the feed ties to an item's stable ID, and leaves the rest to the next
+complete inventory. When the provider rejects the
 cursor, return `ConnectorError::CursorExpired`; the service then starts a
 complete inventory. Read a change feed only through broker operations bound to
 a selected container.
