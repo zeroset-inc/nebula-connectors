@@ -100,6 +100,7 @@ async fn selected_folder_inventory_exports_docs_reads_text_and_skips_other_files
 
 #[tokio::test]
 async fn a_file_that_cannot_be_exported_fails_alone_and_the_inventory_completes() {
+    let throttled = json!({"provider_status":403,"code":"provider_rejected","retryable":true});
     let server = Server::start(
         "google_drive",
         vec![
@@ -109,10 +110,22 @@ async fn a_file_that_cannot_be_exported_fails_alone_and_the_inventory_completes(
                     file("D1", "Locked", "application/vnd.google-apps.document", "2"),
                     file("D2", "Huge", "application/vnd.google-apps.document", "5"),
                 ],
-                "",
+                "page-2",
             ),
             json!({"provider_status":403,"code":"provider_rejected"}),
             json!({"provider_status":200,"code":"response_limit"}),
+            listing(
+                vec![file(
+                    "D3",
+                    "Busy",
+                    "application/vnd.google-apps.document",
+                    "7",
+                )],
+                "",
+            ),
+            throttled.clone(),
+            throttled.clone(),
+            throttled,
         ],
         json!({"containers":["F1"]}),
     )
@@ -130,6 +143,11 @@ async fn a_file_that_cannot_be_exported_fails_alone_and_the_inventory_completes(
     assert_eq!(
         (huge[0]["outcome"].as_str(), huge[0]["reason"].as_str()),
         (Some("skipped"), Some("too_large"))
+    );
+    let busy = of_object(&events, "D3");
+    assert_eq!(
+        (busy[0]["outcome"].as_str(), busy[0]["reason"].as_str()),
+        (Some("failed"), Some("fetch_failed"))
     );
 }
 
