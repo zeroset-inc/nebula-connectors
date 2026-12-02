@@ -22,6 +22,10 @@ use crate::{
 /// incremental page. Each message costs two events and up to `MAX_TEXT_BYTES`
 /// of content, so four keep a page within the runner's 1 MiB batch.
 const PAGE_SIZE: usize = 4;
+/// History records requested per page, from most to fewest. One history
+/// record can name every message in a thread, so a page too large for the
+/// broker is read again with fewer.
+const HISTORY_PAGE_SIZES: [usize; 3] = [PAGE_SIZE, 2, 1];
 const MAX_TEXT_BYTES: usize = 96 << 10;
 /// JSON escaping can grow text; larger encodings are skipped, not batched.
 const MAX_ENCODED_TEXT: usize = 200 << 10;
@@ -161,6 +165,9 @@ struct Position {
     labels: Cursor,
     /// Changes already emitted from the current history page.
     change: usize,
+    /// The records requested for the current history page while some of its
+    /// changes remain, so that reading it again returns the same records.
+    records: usize,
     /// The history ID an incremental run reads after; empty once it ends.
     since: String,
     /// The mailbox's history ID when this run began, which the next
@@ -178,6 +185,11 @@ impl Position {
         let valid = [&position.since, &position.history]
             .iter()
             .all(|id| id.is_empty() || history_id(id))
+            && if position.change == 0 {
+                position.records == 0
+            } else {
+                HISTORY_PAGE_SIZES.contains(&position.records)
+            }
             && match (complete_inventory, position.since.is_empty()) {
                 (true, true) => position.change == 0 && (recorded || fresh),
                 (true, false) => false,
@@ -276,34 +288,19 @@ async fn history_page(
         position.since.clear();
         return page(position, vec![], true);
     };
-    let mut arguments = json!({"label":label,"startHistoryId":position.since,
-        "maxResults":PAGE_SIZE.to_string()});
-    if !position.labels.page.is_empty() {
-        arguments["pageToken"] = position.labels.page.clone().into();
-    }
-    let listing = match broker_read(context, "users.history.list", arguments).await {
-        Ok(response) => response.body,
-        Err(ClientError::Provider(failure)) if failure.provider_status == 404 => {
-            return Err(ConnectorError::CursorExpired);
-        }
-        Err(ClientError::Provider(failure)) if matches!(failure.provider_status, 401 | 403) => {
-            return Err(ConnectorError::Permission);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let changes = changes(&listing, label)?;
-    if position.change > changes.len() {
-        return Err(ConnectorError::CursorExpired);
-    }
-    let end = changes.len().min(position.change + PAGE_SIZE);
+    let listing = read_history(context, label, &mut position).await?;
+    let changes = changes(&listing, label, position.records)?;
+    let start = position.change.min(changes.len());
+    let end = changes.len().min(start + PAGE_SIZE);
     let observed_at_ms = observed_now()?;
-    let mut events = Vec::with_capacity((end - position.change) * 2);
-    for (id, change) in &changes[position.change..end] {
+    let mut events = Vec::with_capacity((end - start) * 2);
+    for (id, change) in &changes[start..end] {
         events.extend(change_events(context, labels, label, id, *change, observed_at_ms).await?);
     }
     position.change = end;
     if end == changes.len() {
         position.change = 0;
+        position.records = 0;
         position.labels.advance(listing.get("nextPageToken"))?;
     }
     let complete = position.labels.container == labels.len();
@@ -311,6 +308,44 @@ async fn history_page(
         position.since.clear();
     }
     page(position, events, complete)
+}
+
+/// Reads the current page of a label's history, with fewer records while the
+/// response is too large for the broker. Gmail answers 404 for history it no
+/// longer keeps; that, or a single record too large to read, leaves only a
+/// complete inventory.
+async fn read_history(context: &Context, label: &str, position: &mut Position) -> Result<Value> {
+    let largest = if position.change == 0 {
+        PAGE_SIZE
+    } else {
+        position.records
+    };
+    for records in HISTORY_PAGE_SIZES
+        .into_iter()
+        .filter(|&records| records <= largest)
+    {
+        let mut arguments = json!({"label":label,"startHistoryId":position.since,
+            "maxResults":records.to_string()});
+        if !position.labels.page.is_empty() {
+            arguments["pageToken"] = position.labels.page.clone().into();
+        }
+        match broker_read(context, "users.history.list", arguments).await {
+            Ok(response) => {
+                position.records = records;
+                return Ok(response.body);
+            }
+            Err(ClientError::Provider(failure))
+                if matches!(failure.code, ProviderFailureCode::ResponseLimit) => {}
+            Err(ClientError::Provider(failure)) if failure.provider_status == 404 => {
+                return Err(ConnectorError::CursorExpired);
+            }
+            Err(ClientError::Provider(failure)) if matches!(failure.provider_status, 401 | 403) => {
+                return Err(ConnectorError::Permission);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(ConnectorError::CursorExpired)
 }
 
 fn page(position: Position, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
@@ -332,10 +367,10 @@ enum Change {
 
 /// The messages a history page may move into or out of the label's
 /// inventory, once each in the order first changed. Deletion is final.
-fn changes(listing: &Value, label: &str) -> Result<Vec<(String, Change)>> {
+fn changes(listing: &Value, label: &str, requested: usize) -> Result<Vec<(String, Change)>> {
     let records = match listing.get("history") {
         None => return Ok(vec![]),
-        Some(Value::Array(records)) if records.len() <= PAGE_SIZE => records,
+        Some(Value::Array(records)) if records.len() <= requested => records,
         _ => return Err(ConnectorError::Response),
     };
     let mut changes: Vec<(String, Change)> = vec![];
@@ -542,7 +577,9 @@ enum Fetched {
 /// The failure reason of a message that no longer exists.
 const UNAVAILABLE: &str = "unavailable";
 
-/// Reads a message in full, or the outcome that explains why it cannot be read.
+/// Reads a message in full, or the outcome that explains why it cannot be
+/// read. An incremental run fails instead when the read may succeed later,
+/// because the next incremental run would not see the change again.
 async fn read_message(context: &Context, id: &str) -> Result<std::result::Result<Value, Fetched>> {
     match broker_read(
         context,
@@ -553,6 +590,9 @@ async fn read_message(context: &Context, id: &str) -> Result<std::result::Result
     {
         Ok(response) if response.body["id"].as_str() == Some(id) => Ok(Ok(response.body)),
         Ok(_) => Err(ConnectorError::Response),
+        Err(ClientError::Provider(failure)) if failure.retryable && !context.complete_inventory => {
+            Err(ClientError::Provider(failure).into())
+        }
         Err(ClientError::Provider(failure)) => {
             Ok(Err(match (failure.code, failure.provider_status) {
                 (ProviderFailureCode::ResponseLimit, _) => Fetched::Skipped("unsupported"),

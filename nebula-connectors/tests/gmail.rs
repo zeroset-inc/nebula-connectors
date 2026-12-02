@@ -47,7 +47,8 @@ fn relabeled(id: &str, labels: &[&str]) -> Value {
 
 /// The cursor a run leaves once it has read every label.
 fn finished(labels: usize, history: &str) -> Value {
-    json!({"labels":{"container":labels,"page":""},"change":0,"since":"","history":history})
+    json!({"labels":{"container":labels,"page":""},"change":0,"records":0,"since":"",
+        "history":history})
 }
 
 fn checkpoints(events: &[Value]) -> Vec<Value> {
@@ -378,8 +379,10 @@ async fn history_pages_continue_and_a_page_with_more_changes_is_read_again_for_t
     assert_eq!(
         checkpoints(&events),
         [
-            json!({"labels":{"container":0,"page":""},"change":4,"since":"9000","history":"9100"}),
-            json!({"labels":{"container":0,"page":"h2"},"change":0,"since":"9000","history":"9100"}),
+            json!({"labels":{"container":0,"page":""},"change":4,"records":4,"since":"9000",
+                "history":"9100"}),
+            json!({"labels":{"container":0,"page":"h2"},"change":0,"records":0,"since":"9000",
+                "history":"9100"}),
             finished(1, "9100"),
         ]
     );
@@ -387,6 +390,148 @@ async fn history_pages_continue_and_a_page_with_more_changes_is_read_again_for_t
         assert_eq!(of_object(&events, id)[1]["type"], "upsert", "{id}");
     }
     assert_eq!(of_object(&events, "a6")[0]["type"], "withdraw");
+}
+
+#[tokio::test]
+async fn a_history_page_too_large_for_the_broker_is_read_again_with_fewer_records() {
+    let labeled = ["a1", "a2", "a3", "a4", "a5"].map(|id| relabeled(id, &["INBOX"]));
+    let mut halved = history(json!([{"id":"9001","labelsAdded":labeled}]));
+    halved["nextPageToken"] = json!("h2");
+    let server = Server::start(
+        "gmail",
+        vec![
+            profile("9100"),
+            profile("9100"),
+            json!({"provider_status":200,"code":"response_limit"}),
+            halved.clone(),
+            hello("a1", &["INBOX"]),
+            hello("a2", &["INBOX"]),
+            hello("a3", &["INBOX"]),
+            hello("a4", &["INBOX"]),
+            halved,
+            hello("a5", &["INBOX"]),
+            history(json!([])),
+        ],
+        json!({"containers":["INBOX"]}),
+    )
+    .await;
+
+    server
+        .run_incremental(&Gmail, finished(1, "9000"))
+        .await
+        .unwrap();
+    let reads = history_reads(&server.operations().await);
+    let sizes: Vec<_> = reads
+        .iter()
+        .map(|read| read["maxResults"].clone())
+        .collect();
+    assert_eq!(sizes, ["4", "2", "2", "4"]);
+    assert_eq!(reads[3]["pageToken"], "h2");
+    let events = server.events().await;
+    assert_eq!(
+        checkpoints(&events)[0],
+        json!({"labels":{"container":0,"page":""},"change":4,"records":2,"since":"9000",
+            "history":"9100"})
+    );
+    for id in ["a1", "a2", "a3", "a4", "a5"] {
+        assert_eq!(of_object(&events, id)[1]["type"], "upsert", "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_history_record_too_large_to_read_asks_the_service_for_a_complete_inventory() {
+    let too_large = json!({"provider_status":200,"code":"response_limit"});
+    let server = Server::start(
+        "gmail",
+        vec![
+            profile("9100"),
+            profile("9100"),
+            too_large.clone(),
+            too_large.clone(),
+            too_large,
+        ],
+        json!({"containers":["INBOX"]}),
+    )
+    .await;
+
+    assert!(matches!(
+        server.run_incremental(&Gmail, finished(1, "9000")).await,
+        Err(runner::Error::Connector(ConnectorError::CursorExpired))
+    ));
+    let sizes: Vec<_> = history_reads(&server.operations().await)
+        .iter()
+        .map(|read| read["maxResults"].clone())
+        .collect();
+    assert_eq!(sizes, ["4", "2", "1"]);
+    assert!(server.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_read_that_may_succeed_later_holds_an_incremental_run_but_not_an_inventory() {
+    let scope = json!({"containers":["INBOX"]});
+    let unavailable = json!({"provider_status":503,"code":"provider_rejected","retryable":true});
+    let gone = json!({"provider_status":404,"code":"provider_rejected"});
+    let added = history(
+        json!([{"id":"9001","messagesAdded":[changed("m1"), changed("m2"), changed("m3")]}]),
+    );
+    let server = Server::start(
+        "gmail",
+        vec![
+            profile("9100"),
+            profile("9100"),
+            added.clone(),
+            hello("m1", &["INBOX"]),
+            unavailable.clone(),
+            unavailable.clone(),
+            unavailable.clone(),
+            profile("9100"),
+            profile("9100"),
+            added,
+            hello("m1", &["INBOX"]),
+            hello("m2", &["INBOX"]),
+            gone,
+        ],
+        scope.clone(),
+    )
+    .await;
+
+    assert!(matches!(
+        server.run_incremental(&Gmail, finished(1, "9000")).await,
+        Err(runner::Error::Connector(ConnectorError::Transport(_)))
+    ));
+    assert!(server.events().await.is_empty());
+    server
+        .run_incremental(&Gmail, finished(1, "9000"))
+        .await
+        .unwrap();
+    let events = server.events().await;
+    assert_eq!(of_object(&events, "m2")[1]["type"], "upsert");
+    let deleted = of_object(&events, "m3");
+    assert_eq!(
+        (deleted.len(), &deleted[0]["type"], &deleted[0]["evidence"]),
+        (1, &json!("withdraw"), &json!("source_deleted"))
+    );
+
+    let inventory = Server::start(
+        "gmail",
+        vec![
+            profile("9000"),
+            profile("9000"),
+            json!({"messages":[{"id":"m2","threadId":"t1"}]}),
+            unavailable.clone(),
+            unavailable.clone(),
+            unavailable,
+        ],
+        scope,
+    )
+    .await;
+    assert_eq!(inventory.run(&Gmail).await.unwrap().state, "sealed");
+    let events = inventory.events().await;
+    let failed = of_object(&events, "m2");
+    assert_eq!(
+        (failed[0]["outcome"].as_str(), failed[0]["reason"].as_str()),
+        (Some("failed"), Some("fetch_failed"))
+    );
 }
 
 #[tokio::test]
