@@ -535,6 +535,62 @@ async fn a_message_read_that_may_succeed_later_holds_an_incremental_run_but_not_
 }
 
 #[tokio::test]
+async fn a_403_on_a_message_read_holds_an_incremental_run_and_fails_the_message_in_an_inventory() {
+    let scope = json!({"containers":["INBOX"]});
+    let refused = json!({"provider_status":403,"code":"provider_rejected"});
+    let added = history(json!([{"id":"9001","messagesAdded":[changed("m1")]}]));
+    let server = Server::start(
+        "gmail",
+        vec![
+            profile("9100"),
+            profile("9100"),
+            added.clone(),
+            refused.clone(),
+            profile("9200"),
+            profile("9200"),
+            added,
+            hello("m1", &["INBOX"]),
+        ],
+        scope.clone(),
+    )
+    .await;
+
+    assert!(matches!(
+        server.run_incremental(&Gmail, finished(1, "9000")).await,
+        Err(runner::Error::Connector(ConnectorError::Transport(_)))
+    ));
+    assert!(server.events().await.is_empty());
+    let held = server.cursor().await;
+    assert_eq!(held["value"], finished(1, "9000"));
+    let run = server
+        .run_incremental(&Gmail, held["value"].clone())
+        .await
+        .unwrap();
+    assert_eq!(run.cursor["value"], finished(1, "9200"));
+    let events = server.events().await;
+    assert_eq!(of_object(&events, "m1")[1]["type"], "upsert");
+
+    let inventory = Server::start(
+        "gmail",
+        vec![
+            profile("9000"),
+            profile("9000"),
+            json!({"messages":[{"id":"m1","threadId":"t1"}]}),
+            refused,
+        ],
+        scope,
+    )
+    .await;
+    assert_eq!(inventory.run(&Gmail).await.unwrap().state, "sealed");
+    let events = inventory.events().await;
+    let denied = of_object(&events, "m1");
+    assert_eq!(
+        (denied[0]["outcome"].as_str(), denied[0]["reason"].as_str()),
+        (Some("failed"), Some("access_denied"))
+    );
+}
+
+#[tokio::test]
 async fn only_a_403_the_broker_would_not_retry_on_a_listing_means_lost_access() {
     let scope = json!({"containers":["INBOX"]});
     let throttled = json!({"provider_status":403,"code":"provider_rejected","retryable":true});

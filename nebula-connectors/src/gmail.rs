@@ -582,10 +582,13 @@ enum Fetched {
 const UNAVAILABLE: &str = "unavailable";
 
 /// Reads a message in full, or the outcome that explains why it cannot be
-/// read. An incremental run fails instead when the read may succeed later,
-/// because the next incremental run would not see the change again. Gmail
-/// answers some quota limits with 403, which the broker marks retryable, so
-/// only a 401 or 403 it would not retry means lost access.
+/// read. Gmail refuses a message with 403 for quota limits, which the broker
+/// marks retryable unless they last the day, and when the account loses
+/// access, which the listings report as a permission failure. An incremental
+/// run fails rather than move past a retryable failure or any 403, because
+/// the next incremental run would not see the change again. A complete
+/// inventory records a retryable failure as `fetch_failed` and another 403 as
+/// `access_denied`.
 async fn read_message(context: &Context, id: &str) -> Result<std::result::Result<Value, Fetched>> {
     match broker_read(
         context,
@@ -596,12 +599,14 @@ async fn read_message(context: &Context, id: &str) -> Result<std::result::Result
     {
         Ok(response) if response.body["id"].as_str() == Some(id) => Ok(Ok(response.body)),
         Ok(_) => Err(ConnectorError::Response),
+        Err(ClientError::Provider(failure))
+            if !context.complete_inventory
+                && (failure.retryable || failure.provider_status == 403) =>
+        {
+            Err(ClientError::Provider(failure).into())
+        }
         Err(ClientError::Provider(failure)) if failure.retryable => {
-            if context.complete_inventory {
-                Ok(Err(Fetched::Failed("fetch_failed")))
-            } else {
-                Err(ClientError::Provider(failure).into())
-            }
+            Ok(Err(Fetched::Failed("fetch_failed")))
         }
         Err(ClientError::Provider(failure)) => {
             Ok(Err(match (failure.code, failure.provider_status) {
