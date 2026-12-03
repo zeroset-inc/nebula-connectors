@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use nebula_connector_sdk::{
-    ClientError, Connector, ConnectorError, Context, Page, Specification,
+    ChangeFeed, ClientError, Connector, ConnectorError, Context, Page, Specification,
     client::CredentialMode,
     connector::{Capabilities, Resource, ResourcePage},
     protocol::ConnectorEvent,
@@ -142,7 +142,27 @@ impl Connector for Dropbox {
         'life2: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(read(context, cursor))
+        Box::pin(read_page(context, cursor))
+    }
+
+    fn changes(&self) -> Option<&dyn ChangeFeed> {
+        Some(self)
+    }
+}
+
+impl ChangeFeed for Dropbox {
+    fn read_changes<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        context: &'life1 Context,
+        cursor: &'life2 Value,
+    ) -> Response<'async_trait, Page>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(read_page(context, cursor))
     }
 }
 
@@ -262,7 +282,9 @@ impl Cursor {
     }
 }
 
-async fn read(context: &Context, value: &Value) -> Result<Page> {
+/// Reads one page of an inventory or, for an incremental run, of changes; the
+/// run's mode decides which provider operations it uses.
+async fn read_page(context: &Context, value: &Value) -> Result<Page> {
     validate_context(context)?;
     let folders = context.scope.containers();
     let mut cursor = Cursor::parse(value, folders, context.complete_inventory)?;
