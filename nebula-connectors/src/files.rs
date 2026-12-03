@@ -103,7 +103,9 @@ pub(crate) async fn transfer_original(
 
 /// Reads a text file through the broker. An unreadable or oversized reply
 /// skips the file, a refused token fails the run, and other refusals fail
-/// only this file.
+/// only this file. A failure the broker would still retry says nothing about
+/// the file: it fails an incremental run, which must not move past the
+/// change, and fails only this file in an inventory.
 pub(crate) async fn fetch_text(
     context: &Context,
     operation: &str,
@@ -112,6 +114,12 @@ pub(crate) async fn fetch_text(
 ) -> Result<Fetched> {
     let body = match broker_read_bounded(context, operation, arguments, Some(max_bytes)).await {
         Ok(response) => response.body,
+        Err(ClientError::Provider(failure)) if failure.retryable => {
+            if !context.complete_inventory {
+                return Err(ClientError::Provider(failure).into());
+            }
+            return Ok(Fetched::Failed("fetch_failed"));
+        }
         Err(ClientError::Provider(failure)) => {
             return Ok(match (failure.code, failure.provider_status) {
                 (ProviderFailureCode::ResponseLimit, _) => Fetched::Skipped("too_large"),
