@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Client, Run, protocol::ConnectorEvent};
 
-/// What a connector declares about itself. Whether it reads incrementally is
-/// not declared: [`effective_specification`] derives it from [`Connector::changes`].
+/// What a connector declares about itself. Which scan modes it supports is not
+/// declared: [`effective_specification`] derives them from its code.
 #[derive(Clone, Debug)]
 pub struct Specification {
     pub provider: String,
@@ -19,7 +19,6 @@ pub struct Specification {
 #[derive(Clone, Debug)]
 pub struct Capabilities {
     pub managed: bool,
-    pub complete_inventory: bool,
     pub permissions: bool,
     pub original_files: bool,
     pub supported_filters: Vec<String>,
@@ -47,8 +46,10 @@ pub struct EffectiveCapabilities {
     pub supported_filters: Vec<String>,
 }
 
-/// `capabilities.incremental` is true exactly when the connector has a change
-/// feed. This is a free function so that a connector cannot override it.
+/// `capabilities.complete_inventory` is always true, because every connector
+/// implements [`Connector::read`]. `capabilities.incremental` is true exactly
+/// when the connector has a change feed. This is a free function so that a
+/// connector cannot override it.
 pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecification {
     let Specification {
         provider,
@@ -59,7 +60,6 @@ pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecificat
     } = connector.specification();
     let Capabilities {
         managed,
-        complete_inventory,
         permissions,
         original_files,
         supported_filters,
@@ -72,7 +72,7 @@ pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecificat
         capabilities: EffectiveCapabilities {
             managed,
             incremental: connector.changes().is_some(),
-            complete_inventory,
+            complete_inventory: true,
             permissions,
             original_files,
             supported_filters,

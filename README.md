@@ -66,9 +66,10 @@ Every connector implements `Connector::read`, the complete inventory. To read
 incrementally, implement `ChangeFeed` and return it from `Connector::changes`;
 complete-inventory runs call `read` and incremental runs call `read_changes`.
 The full scan stays the fallback whenever the service cannot continue the feed.
-`capabilities.incremental` in the specification that runners report and `spec`
-prints follows from `changes`, so it cannot be declared. Raise `cursor_version`
-when adding a change feed, so the service never continues from a cursor an older
+Neither scan mode is declared: in the specification that runners report and
+`spec` prints, `capabilities.complete_inventory` is always true and
+`capabilities.incremental` follows from `changes`. Raise `cursor_version` when
+adding a change feed, so the service never continues from a cursor an older
 connector wrote. Every complete inventory must end with a cursor that can start
 an incremental run: a change-feed position that misses no change made after the
 listing began. Capture it before the listing and carry it through each

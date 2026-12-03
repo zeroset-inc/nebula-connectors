@@ -40,7 +40,6 @@ impl Connector for Reader {
             config_schema: json!({"type":"object"}),
             capabilities: Capabilities {
                 managed: true,
-                complete_inventory: true,
                 permissions: false,
                 original_files: false,
                 supported_filters: vec!["container".into()],

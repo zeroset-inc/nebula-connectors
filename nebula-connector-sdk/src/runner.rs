@@ -60,7 +60,6 @@ pub async fn run(
     if spec.provider != connection.provider
         || spec.cursor_version == 0
         || connection.state != "active"
-        || complete_inventory && !spec.capabilities.complete_inventory
         || connection.credential_mode == crate::client::CredentialMode::Managed
             && !spec.capabilities.managed
     {

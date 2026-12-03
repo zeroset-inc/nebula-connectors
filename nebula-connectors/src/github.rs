@@ -71,7 +71,6 @@ impl Connector for GitHub {
             config_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
             capabilities: Capabilities {
                 managed: true,
-                complete_inventory: true,
                 permissions: false,
                 original_files: false,
                 supported_filters: ["container", "content_type", "created_at", "modified_at"]
