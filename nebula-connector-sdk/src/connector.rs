@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Client, Run, protocol::ConnectorEvent};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What a connector declares about itself. Which scan modes it supports is not
+/// declared: [`effective_specification`] derives them from its code.
+#[derive(Clone, Debug)]
 pub struct Specification {
     pub provider: String,
     pub version: String,
@@ -15,15 +16,68 @@ pub struct Specification {
     pub capabilities: Capabilities,
 }
 
+#[derive(Clone, Debug)]
+pub struct Capabilities {
+    pub managed: bool,
+    pub permissions: bool,
+    pub original_files: bool,
+    pub supported_filters: Vec<String>,
+}
+
+/// The specification runners report and `spec` prints.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Capabilities {
+pub struct EffectiveSpecification {
+    pub provider: String,
+    pub version: String,
+    pub cursor_version: u32,
+    pub config_schema: Value,
+    pub capabilities: EffectiveCapabilities,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectiveCapabilities {
     pub managed: bool,
     pub incremental: bool,
     pub complete_inventory: bool,
     pub permissions: bool,
     pub original_files: bool,
     pub supported_filters: Vec<String>,
+}
+
+/// `capabilities.complete_inventory` is always true, because every connector
+/// implements [`Connector::read`]. `capabilities.incremental` is true exactly
+/// when the connector has a change feed. This is a free function so that a
+/// connector cannot override it.
+pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecification {
+    let Specification {
+        provider,
+        version,
+        cursor_version,
+        config_schema,
+        capabilities,
+    } = connector.specification();
+    let Capabilities {
+        managed,
+        permissions,
+        original_files,
+        supported_filters,
+    } = capabilities;
+    EffectiveSpecification {
+        provider,
+        version,
+        cursor_version,
+        config_schema,
+        capabilities: EffectiveCapabilities {
+            managed,
+            incremental: connector.changes().is_some(),
+            complete_inventory: true,
+            permissions,
+            original_files,
+            supported_filters,
+        },
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,7 +139,21 @@ pub trait Connector: Send + Sync {
         context: &Context,
         cursor: Option<&Value>,
     ) -> Result<ResourcePage, ConnectorError>;
+    /// Reads one page of a complete inventory. Every connector has one, and it
+    /// is the fallback whenever the service cannot continue a change feed.
     async fn read(&self, context: &Context, cursor: &Value) -> Result<Page, ConnectorError>;
+    /// The connector's change feed, if it reads incrementally.
+    fn changes(&self) -> Option<&dyn ChangeFeed> {
+        None
+    }
+}
+
+/// Reads one page of changes from the cursor a complete inventory or an
+/// earlier incremental run ended on.
+#[async_trait]
+pub trait ChangeFeed: Send + Sync {
+    async fn read_changes(&self, context: &Context, cursor: &Value)
+    -> Result<Page, ConnectorError>;
 }
 
 /// Length-prefix every component so provider identifiers cannot alias one another.

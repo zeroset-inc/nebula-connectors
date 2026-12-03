@@ -3,7 +3,9 @@ mod agent;
 
 use std::process::ExitCode;
 
-use nebula_connector_sdk::{Client, Connector, runner, validation::decode_control};
+use nebula_connector_sdk::{
+    Client, Connector, connector::effective_specification, runner, validation::decode_control,
+};
 use nebula_connectors::{
     box_files::BoxFiles,
     confluence::Confluence,
@@ -75,7 +77,7 @@ async fn execute() -> Result<(), String> {
         Some("spec") => {
             println!(
                 "{}",
-                serde_json::to_string(&connector.specification())
+                serde_json::to_string(&effective_specification(connector))
                     .map_err(|_| "connector_specification_failed")?
             );
             Ok(())

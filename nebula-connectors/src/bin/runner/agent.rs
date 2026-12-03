@@ -2,11 +2,19 @@
 mod credentials;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use credentials::{CredentialFile, Credentials, Pairing};
-use nebula_connector_sdk::{Client, runner};
-use reqwest::{Client as HttpClient, Url, header::HeaderValue};
+use nebula_connector_sdk::{
+    Client,
+    connector::{EffectiveSpecification, effective_specification},
+    runner,
+};
+use reqwest::{
+    Client as HttpClient, Url,
+    header::{HeaderMap, HeaderValue},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -125,6 +133,12 @@ pub async fn execute(command: &str, args: Vec<String>) -> Result<(), String> {
     let mut state = file.read()?.ok_or("runner_not_paired")?;
     let runner_id = state.runner_id.clone().ok_or("runner_not_paired")?;
     let transport = Transport::new(&state.endpoint)?;
+    let mut poll = WorkPoll::new(
+        super::PROVIDERS
+            .iter()
+            .filter_map(|provider| super::connector(provider).ok())
+            .map(effective_specification),
+    );
     let mut access = Zeroizing::new(String::new());
     let mut expires = Instant::now();
     let mut tasks = JoinSet::new();
@@ -173,19 +187,13 @@ pub async fn execute(command: &str, args: Vec<String>) -> Result<(), String> {
                 Err(error) => return Err(error.code),
             }
         }
-        let reply=transport.request(&format!("v1/runners/{}/work",segment(&runner_id)?),Some(&access),&json!({"protocol_version":1,"version":env!("CARGO_PKG_VERSION"),"providers":super::PROVIDERS,"limit":WORK_LIMIT-tasks.len(),"wait_seconds":30})).await;
+        let path = format!("v1/runners/{}/work", segment(&runner_id)?);
+        let reply = poll
+            .send(&transport, &path, &access, WORK_LIMIT - tasks.len())
+            .await;
         match reply {
-            Ok(value) => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Work {
-                    assignments: Vec<Assignment>,
-                }
-                let work: Work = decode(value)?;
-                if work.assignments.len() > WORK_LIMIT - tasks.len() {
-                    return Err("runner_response_invalid".into());
-                }
-                for assignment in work.assignments {
+            Ok(assignments) => {
+                for assignment in assignments {
                     let endpoint = state.endpoint.clone();
                     tasks.spawn(async move { assignment.run(&endpoint).await });
                 }
@@ -195,6 +203,106 @@ pub async fn execute(command: &str, args: Vec<String>) -> Result<(), String> {
                 expires = Instant::now();
             }
             Err(error) => return Err(error.code),
+        }
+    }
+}
+/// Services and runners decode work polls and replies strictly, so a poll
+/// carries the optional fields only while the service's latest work reply
+/// lists them in `Runner-Poll-Fields`.
+struct WorkPoll {
+    providers: Vec<String>,
+    cursor_versions: BTreeMap<String, u32>,
+    incremental_providers: BTreeSet<String>,
+    fields: PollFields,
+}
+enum PollFields {
+    Unknown,
+    Rejected(Failure),
+    Unlisted,
+    Listed,
+}
+impl WorkPoll {
+    fn new(specifications: impl IntoIterator<Item = EffectiveSpecification>) -> Self {
+        let mut poll = Self {
+            providers: Vec::new(),
+            cursor_versions: BTreeMap::new(),
+            incremental_providers: BTreeSet::new(),
+            fields: PollFields::Unknown,
+        };
+        for specification in specifications {
+            if specification.capabilities.incremental {
+                poll.incremental_providers
+                    .insert(specification.provider.clone());
+            }
+            poll.cursor_versions
+                .insert(specification.provider.clone(), specification.cursor_version);
+            poll.providers.push(specification.provider);
+        }
+        poll
+    }
+    async fn send(
+        &mut self,
+        transport: &Transport,
+        path: &str,
+        access: &str,
+        free: usize,
+    ) -> Result<Vec<Assignment>, Failure> {
+        // A poll without cursor versions counts as version 1 for every
+        // provider, so claim nothing until the service says whether it
+        // accepts them.
+        let (limit, wait_seconds) = match self.fields {
+            PollFields::Unknown | PollFields::Rejected(_) => (0, 0),
+            PollFields::Unlisted | PollFields::Listed => (free, 30),
+        };
+        let mut body = json!({"protocol_version":1,"version":env!("CARGO_PKG_VERSION"),"providers":self.providers,"limit":limit,"wait_seconds":wait_seconds});
+        let carries_fields = matches!(self.fields, PollFields::Listed);
+        if carries_fields {
+            body["cursor_versions"] = json!(self.cursor_versions);
+            body["incremental_providers"] = json!(self.incremental_providers);
+        }
+        let (headers, value) = match transport.exchange(path, Some(access), &body).await {
+            Ok(reply) => reply,
+            Err(failure) if carries_fields && failure.bad_request => {
+                self.fields = PollFields::Rejected(failure.clone());
+                return Err(Failure {
+                    retryable: true,
+                    ..failure
+                });
+            }
+            Err(failure) => return Err(failure),
+        };
+        let listed = |name: &str| {
+            headers
+                .get_all("Runner-Poll-Fields")
+                .iter()
+                .filter_map(|fields| fields.to_str().ok())
+                .flat_map(|fields| fields.split(','))
+                .any(|field| field.trim() == name)
+        };
+        let lists_fields = listed("cursor_versions") && listed("incremental_providers");
+        let previous = std::mem::replace(
+            &mut self.fields,
+            if lists_fields {
+                PollFields::Listed
+            } else {
+                PollFields::Unlisted
+            },
+        );
+        // A service rolled back to a version without the fields stops listing
+        // them; one that still lists them rejected this runner's report.
+        if let PollFields::Rejected(failure) = previous
+            && lists_fields
+        {
+            return Err(failure);
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Work {
+            assignments: Vec<Assignment>,
+        }
+        match serde_json::from_value::<Work>(value) {
+            Ok(work) if work.assignments.len() <= limit => Ok(work.assignments),
+            _ => Err(Failure::response_invalid()),
         }
     }
 }
@@ -281,10 +389,12 @@ fn new_secret() -> String {
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|_| "runner_response_invalid".into())
 }
+#[derive(Clone)]
 struct Failure {
     code: String,
     retryable: bool,
     unauthorized: bool,
+    bad_request: bool,
     retry_after: Duration,
 }
 impl Failure {
@@ -293,7 +403,17 @@ impl Failure {
             code: "runner_transport_failed".into(),
             retryable: true,
             unauthorized: false,
+            bad_request: false,
             retry_after: Duration::from_secs(5),
+        }
+    }
+    fn response_invalid() -> Self {
+        Self {
+            code: "runner_response_invalid".into(),
+            retryable: false,
+            unauthorized: false,
+            bad_request: false,
+            retry_after: Duration::ZERO,
         }
     }
 }
@@ -324,16 +444,24 @@ impl Transport {
             .map_err(|_| "runner_transport_failed")?;
         Ok(Self { http, base })
     }
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "Audited transport: serial control requests, bounded timeout and response bytes; redirects disabled"
-    )]
     async fn request(
         &self,
         path: &str,
         token: Option<&str>,
         body: &Value,
     ) -> Result<Value, Failure> {
+        Ok(self.exchange(path, token, body).await?.1)
+    }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "Audited transport: serial control requests, bounded timeout and response bytes; redirects disabled"
+    )]
+    async fn exchange(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        body: &Value,
+    ) -> Result<(HeaderMap, Value), Failure> {
         let url = self.base.join(path).map_err(|_| Failure::transport())?;
         let mut request = self.http.post(url).json(body);
         if let Some(token) = token {
@@ -349,6 +477,7 @@ impl Transport {
                 code: format!("runner_request_rejected_{}", status.as_u16()),
                 retryable: status.is_server_error() || status.as_u16() == 429,
                 unauthorized: matches!(status.as_u16(), 401 | 403),
+                bad_request: status.as_u16() == 400,
                 retry_after: Duration::from_secs(
                     response
                         .headers()
@@ -360,23 +489,242 @@ impl Transport {
                 ),
             });
         }
+        let headers = response.headers().clone();
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response.chunk().await.map_err(|_| Failure::transport())? {
             if bytes.len() + chunk.len() > 65536 {
-                return Err(Failure {
-                    code: "runner_response_invalid".into(),
-                    retryable: false,
-                    unauthorized: false,
-                    retry_after: Duration::ZERO,
-                });
+                return Err(Failure::response_invalid());
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Failure {
-            code: "runner_response_invalid".into(),
-            retryable: false,
-            unauthorized: false,
-            retry_after: Duration::ZERO,
-        })
+        let value = serde_json::from_slice(&bytes).map_err(|_| Failure::response_invalid())?;
+        Ok((headers, value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        response::{IntoResponse, Response},
+        routing::post,
+    };
+    use std::sync::{Arc, Mutex};
+
+    const BOTH: &str = "cursor_versions,incremental_providers";
+    const REJECTED: &str = "runner_request_rejected_400";
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Listing(&'static str),
+        Plain,
+        Rejected,
+        Unavailable,
+    }
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Polled,
+        Retry,
+        Exit(String),
+    }
+    #[derive(Clone)]
+    struct Service {
+        received: Arc<Mutex<Vec<Value>>>,
+        replies: Arc<Vec<Reply>>,
+    }
+    async fn work(State(service): State<Service>, Json(body): Json<Value>) -> Response {
+        let mut received = service.received.lock().unwrap();
+        received.push(body);
+        let assignments = Json(json!({"assignments":[]}));
+        match service.replies[received.len() - 1] {
+            Reply::Listing(fields) => {
+                ([("Runner-Poll-Fields", fields)], assignments).into_response()
+            }
+            Reply::Plain => assignments.into_response(),
+            Reply::Rejected => {
+                (StatusCode::BAD_REQUEST, Json(json!({"code":"invalid"}))).into_response()
+            }
+            Reply::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
+    fn specification(
+        provider: &str,
+        cursor_version: u32,
+        incremental: bool,
+    ) -> EffectiveSpecification {
+        let mut specification = effective_specification(super::super::connector(provider).unwrap());
+        specification.cursor_version = cursor_version;
+        specification.capabilities.incremental = incremental;
+        specification
+    }
+    async fn send_polls(
+        specifications: Vec<EffectiveSpecification>,
+        replies: &[Reply],
+    ) -> Vec<(Value, Outcome)> {
+        let service = Service {
+            received: Arc::default(),
+            replies: Arc::new(replies.to_vec()),
+        };
+        let router = Router::new()
+            .route("/v1/runners/{runner}/work", post(work))
+            .with_state(service.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport =
+            Transport::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut poll = WorkPoll::new(specifications);
+        let mut outcomes = Vec::new();
+        for _ in replies {
+            outcomes.push(
+                match poll
+                    .send(&transport, "v1/runners/runner_one/work", "nra_poll", 4)
+                    .await
+                {
+                    Ok(assignments) if assignments.is_empty() => Outcome::Polled,
+                    Ok(_) => panic!("the stub assigns no work"),
+                    Err(failure) if failure.retryable => Outcome::Retry,
+                    Err(failure) => Outcome::Exit(failure.code),
+                },
+            );
+        }
+        server.abort();
+        let mut received = service.received.lock().unwrap().clone();
+        for body in &mut received {
+            let fields = body.as_object_mut().unwrap();
+            assert_eq!(fields.remove("protocol_version"), Some(json!(1)));
+            assert!(fields.remove("version").is_some());
+        }
+        received.into_iter().zip(outcomes).collect()
+    }
+
+    #[tokio::test]
+    async fn cursor_versions_are_sent_only_while_the_service_lists_both_fields() {
+        let polls = send_polls(
+            vec![
+                specification("teams", 2, true),
+                specification("outlook", 2, true),
+                specification("slack", 1, false),
+            ],
+            &[
+                Reply::Listing("future_field, cursor_versions,incremental_providers"),
+                Reply::Listing(BOTH),
+                Reply::Plain,
+                Reply::Plain,
+            ],
+        )
+        .await;
+        let providers = json!(["teams", "outlook", "slack"]);
+        let probe = json!({"providers":providers,"limit":0,"wait_seconds":0});
+        let plain = json!({"providers":providers,"limit":4,"wait_seconds":30});
+        let negotiated = json!({"providers":providers,"limit":4,"wait_seconds":30,
+            "cursor_versions":{"outlook":2,"slack":1,"teams":2},"incremental_providers":["outlook","teams"]});
+        assert_eq!(
+            polls,
+            [
+                (probe, Outcome::Polled),
+                (negotiated.clone(), Outcome::Polled),
+                (negotiated, Outcome::Polled),
+                (plain, Outcome::Polled),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn services_that_do_not_list_both_fields_never_receive_them() {
+        let polls = send_polls(
+            vec![specification("outlook", 2, true)],
+            &[
+                Reply::Plain,
+                Reply::Listing("cursor_versions"),
+                Reply::Listing("incremental_providers"),
+                Reply::Plain,
+            ],
+        )
+        .await;
+        let (probe, plain, _) = outlook_polls();
+        assert_eq!(
+            polls,
+            [
+                (probe, Outcome::Polled),
+                (plain.clone(), Outcome::Polled),
+                (plain.clone(), Outcome::Polled),
+                (plain, Outcome::Polled),
+            ]
+        );
+    }
+
+    fn outlook_polls() -> (Value, Value, Value) {
+        (
+            json!({"providers":["outlook"],"limit":0,"wait_seconds":0}),
+            json!({"providers":["outlook"],"limit":4,"wait_seconds":30}),
+            json!({"providers":["outlook"],"limit":4,"wait_seconds":30,
+                "cursor_versions":{"outlook":2},"incremental_providers":["outlook"]}),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_service_that_stops_listing_the_fields_after_rejecting_them_is_polled_without_them() {
+        let (probe, plain, negotiated) = outlook_polls();
+        let polls = send_polls(
+            vec![specification("outlook", 2, true)],
+            &[
+                Reply::Listing(BOTH),
+                Reply::Rejected,
+                Reply::Plain,
+                Reply::Plain,
+                Reply::Rejected,
+            ],
+        )
+        .await;
+        assert_eq!(
+            polls,
+            [
+                (probe.clone(), Outcome::Polled),
+                (negotiated, Outcome::Retry),
+                (probe, Outcome::Polled),
+                (plain.clone(), Outcome::Polled),
+                (plain, Outcome::Exit(REJECTED.into())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_service_that_still_lists_the_fields_after_rejecting_them_stops_the_runner() {
+        let (probe, _, negotiated) = outlook_polls();
+        let still_listed = send_polls(
+            vec![specification("outlook", 2, true)],
+            &[
+                Reply::Listing(BOTH),
+                Reply::Rejected,
+                Reply::Unavailable,
+                Reply::Listing(BOTH),
+            ],
+        )
+        .await;
+        assert_eq!(
+            still_listed,
+            [
+                (probe.clone(), Outcome::Polled),
+                (negotiated.clone(), Outcome::Retry),
+                (probe.clone(), Outcome::Retry),
+                (probe.clone(), Outcome::Exit(REJECTED.into())),
+            ]
+        );
+        let probe_rejected = send_polls(
+            vec![specification("outlook", 2, true)],
+            &[Reply::Listing(BOTH), Reply::Rejected, Reply::Rejected],
+        )
+        .await;
+        assert_eq!(
+            probe_rejected,
+            [
+                (probe.clone(), Outcome::Polled),
+                (negotiated, Outcome::Retry),
+                (probe, Outcome::Exit(REJECTED.into())),
+            ]
+        );
     }
 }
