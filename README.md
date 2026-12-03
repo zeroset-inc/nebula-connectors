@@ -62,8 +62,13 @@ and a monotonic deadline; transient retries stay within that deadline. Cancellat
 stops renewal and pending reads. Full inventories alone emit `snapshot_complete`;
 incremental completion cannot authorize absence reconciliation.
 
-An incremental connector sets `capabilities.incremental` and raises
-`cursor_version`, so the service never continues from a cursor an older
+Every connector implements `Connector::read`, the complete inventory. To read
+incrementally, implement `ChangeFeed` and return it from `Connector::changes`;
+complete-inventory runs call `read` and incremental runs call `read_changes`.
+The full scan stays the fallback whenever the service cannot continue the feed.
+`capabilities.incremental` in the specification that runners report and `spec`
+prints follows from `changes`, so it cannot be declared. Raise `cursor_version`
+when adding a change feed, so the service never continues from a cursor an older
 connector wrote. Every complete inventory must end with a cursor that can start
 an incremental run: a change-feed position that misses no change made after the
 listing began. Capture it before the listing and carry it through each
@@ -71,10 +76,9 @@ intermediate page cursor, unless the provider documents the listing's final
 cursor as continuing with later changes. An incremental run emits upserts for
 changed items in scope. It emits `withdraw` events only for deletions and scope
 exits the feed ties to an item's stable ID, and leaves the rest to the next
-complete inventory. When the provider rejects the
-cursor, return `ConnectorError::CursorExpired`; the service then starts a
-complete inventory. Read a change feed only through broker operations bound to
-a selected container.
+complete inventory. When the provider rejects the cursor, return
+`ConnectorError::CursorExpired`; the service then starts a complete inventory.
+Read a change feed only through broker operations bound to a selected container.
 
 An adapter error is reported to `POST …/runs/{run}/fail` as `{fence, code}`.
 Only the fixed `ConnectorError` codes are sent; provider bodies and credentials

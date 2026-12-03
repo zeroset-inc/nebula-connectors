@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::{
-    Client, ClientError, Connector, ConnectorError, Context, Page, Run, ValidatedBatch,
+    ChangeFeed, Client, ClientError, Connector, ConnectorError, Context, Page, Run, ValidatedBatch,
     connector::stable_id,
     validation::{MAX_BATCH_BYTES, MAX_CURSOR_BYTES, encode_bounded},
 };
@@ -52,11 +52,15 @@ pub async fn run(
 ) -> Result<Run, Error> {
     let connection = service.connection().await?;
     let spec = connector.specification();
+    let pages = match (complete_inventory, connector.changes()) {
+        (true, _) => Pages::Inventory(connector),
+        (false, Some(feed)) => Pages::Changes(feed),
+        (false, None) => return Err(Error::Configuration),
+    };
     if spec.provider != connection.provider
         || spec.cursor_version == 0
         || connection.state != "active"
         || complete_inventory && !spec.capabilities.complete_inventory
-        || !complete_inventory && !spec.capabilities.incremental
         || connection.credential_mode == crate::client::CredentialMode::Managed
             && !spec.capabilities.managed
     {
@@ -107,7 +111,7 @@ pub async fn run(
     let execute = async {
         connector.check(&context).await?;
         read_pages(
-            connector,
+            pages,
             &mut context,
             cursor,
             spec.cursor_version,
@@ -149,15 +153,30 @@ fn decode_cursor(value: &Value, version: u32) -> Result<Value, Error> {
     Ok(cursor.value)
 }
 
+#[derive(Clone, Copy)]
+enum Pages<'a> {
+    Inventory(&'a dyn Connector),
+    Changes(&'a dyn ChangeFeed),
+}
+
+impl Pages<'_> {
+    async fn read(self, context: &Context, cursor: &Value) -> Result<Page, ConnectorError> {
+        match self {
+            Self::Inventory(connector) => connector.read(context, cursor).await,
+            Self::Changes(feed) => feed.read_changes(context, cursor).await,
+        }
+    }
+}
+
 async fn read_pages(
-    connector: &dyn Connector,
+    pages: Pages<'_>,
     context: &mut Context,
     mut cursor: Value,
     version: u32,
     complete_inventory: bool,
 ) -> Result<Run, Error> {
     for _ in 0..MAX_PAGES {
-        let page = connector.read(context, &cursor).await?;
+        let page = pages.read(context, &cursor).await?;
         if !page.complete && page.cursor == cursor {
             return Err(Error::Page);
         }

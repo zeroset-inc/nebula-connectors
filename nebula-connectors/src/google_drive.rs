@@ -40,7 +40,6 @@ impl Connector for GoogleDrive {
             config_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
             capabilities: Capabilities {
                 managed: true,
-                incremental: false,
                 complete_inventory: true,
                 permissions: false,
                 original_files: false,

@@ -2,7 +2,11 @@
 mod credentials;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use credentials::{CredentialFile, Credentials, Pairing};
-use nebula_connector_sdk::{Client, Specification, runner};
+use nebula_connector_sdk::{
+    Client,
+    connector::{EffectiveSpecification, effective_specification},
+    runner,
+};
 use reqwest::{
     Client as HttpClient, Url,
     header::{HeaderMap, HeaderValue},
@@ -133,7 +137,7 @@ pub async fn execute(command: &str, args: Vec<String>) -> Result<(), String> {
         super::PROVIDERS
             .iter()
             .filter_map(|provider| super::connector(provider).ok())
-            .map(|connector| connector.specification()),
+            .map(effective_specification),
     );
     let mut access = Zeroizing::new(String::new());
     let mut expires = Instant::now();
@@ -218,7 +222,7 @@ enum PollFields {
     Listed,
 }
 impl WorkPoll {
-    fn new(specifications: impl IntoIterator<Item = Specification>) -> Self {
+    fn new(specifications: impl IntoIterator<Item = EffectiveSpecification>) -> Self {
         let mut poll = Self {
             providers: Vec::new(),
             cursor_versions: BTreeMap::new(),
@@ -546,14 +550,18 @@ mod tests {
             Reply::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
-    fn specification(provider: &str, cursor_version: u32, incremental: bool) -> Specification {
-        let mut specification = super::super::connector(provider).unwrap().specification();
+    fn specification(
+        provider: &str,
+        cursor_version: u32,
+        incremental: bool,
+    ) -> EffectiveSpecification {
+        let mut specification = effective_specification(super::super::connector(provider).unwrap());
         specification.cursor_version = cursor_version;
         specification.capabilities.incremental = incremental;
         specification
     }
     async fn send_polls(
-        specifications: Vec<Specification>,
+        specifications: Vec<EffectiveSpecification>,
         replies: &[Reply],
     ) -> Vec<(Value, Outcome)> {
         let service = Service {

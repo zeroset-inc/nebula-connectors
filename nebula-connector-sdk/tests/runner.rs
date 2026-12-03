@@ -8,8 +8,8 @@ use std::{
 
 use async_trait::async_trait;
 use nebula_connector_sdk::{
-    Client, Connector, ConnectorError, Context, Page, Specification,
-    connector::{Capabilities, ResourcePage},
+    ChangeFeed, Client, Connector, ConnectorError, Context, Page, Specification,
+    connector::{Capabilities, ResourcePage, effective_specification},
     runner,
 };
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ enum FailurePoint {
 
 struct Reader {
     failure: Option<FailurePoint>,
-    cursors: Arc<Mutex<Vec<(bool, Value)>>>,
+    cursors: Arc<Mutex<Vec<(&'static str, Value)>>>,
     block: Option<Arc<tokio::sync::Notify>>,
     invalid: bool,
 }
@@ -40,7 +40,6 @@ impl Connector for Reader {
             config_schema: json!({"type":"object"}),
             capabilities: Capabilities {
                 managed: true,
-                incremental: true,
                 complete_inventory: true,
                 permissions: false,
                 original_files: false,
@@ -65,13 +64,36 @@ impl Connector for Reader {
         unreachable!()
     }
     async fn read(&self, context: &Context, cursor: &Value) -> Result<Page, ConnectorError> {
+        self.page("read", context, cursor).await
+    }
+    fn changes(&self) -> Option<&dyn ChangeFeed> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl ChangeFeed for Reader {
+    async fn read_changes(
+        &self,
+        context: &Context,
+        cursor: &Value,
+    ) -> Result<Page, ConnectorError> {
+        self.page("read_changes", context, cursor).await
+    }
+}
+
+impl Reader {
+    async fn page(
+        &self,
+        method: &'static str,
+        context: &Context,
+        cursor: &Value,
+    ) -> Result<Page, ConnectorError> {
+        assert_eq!(context.complete_inventory, method == "read");
         if matches!(self.failure, Some(FailurePoint::Read)) {
             return Err(ConnectorError::Response);
         }
-        self.cursors
-            .lock()
-            .unwrap()
-            .push((context.complete_inventory, cursor.clone()));
+        self.cursors.lock().unwrap().push((method, cursor.clone()));
         if let Some(block) = &self.block {
             block.notified().await;
         }
@@ -212,7 +234,7 @@ async fn lost_acceptance_reply_replays_identical_batch_and_seals_after_events() 
     assert_eq!(finished.next_sequence, 5);
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![(true, json!({"next":"resume"}))]
+        vec![("read", json!({"next":"resume"}))]
     );
 }
 
@@ -261,7 +283,66 @@ async fn incremental_completion_does_not_emit_an_inventory_seal_and_restart_does
         assert_eq!(finished.state, "sealed");
     }
     server.join().unwrap();
-    assert_eq!(*seen.lock().unwrap(), vec![(false, json!({}))]);
+    assert_eq!(*seen.lock().unwrap(), vec![("read_changes", json!({}))]);
+}
+
+struct FullScanOnly(Reader);
+
+#[async_trait]
+impl Connector for FullScanOnly {
+    fn specification(&self) -> Specification {
+        self.0.specification()
+    }
+    async fn check(&self, context: &Context) -> Result<(), ConnectorError> {
+        self.0.check(context).await
+    }
+    async fn discover(
+        &self,
+        context: &Context,
+        cursor: Option<&Value>,
+    ) -> Result<ResourcePage, ConnectorError> {
+        self.0.discover(context, cursor).await
+    }
+    async fn read(&self, context: &Context, cursor: &Value) -> Result<Page, ConnectorError> {
+        self.0.read(context, cursor).await
+    }
+}
+
+#[tokio::test]
+async fn a_connector_without_a_change_feed_reports_and_runs_only_complete_inventories() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let full_scan = FullScanOnly(Reader {
+        failure: None,
+        cursors: seen.clone(),
+        block: None,
+        invalid: false,
+    });
+    assert!(
+        effective_specification(&full_scan.0)
+            .capabilities
+            .incremental
+    );
+    assert_eq!(
+        serde_json::to_value(effective_specification(&full_scan)).unwrap()["capabilities"],
+        json!({"managed":true,"incremental":false,"complete_inventory":true,"permissions":false,"original_files":false,"supported_filters":["container"]})
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = client(&listener);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = accept(&listener);
+        let (path, _) = request(&mut stream);
+        assert!(path.starts_with("GET "));
+        respond(&mut stream, 200, &connection().to_string());
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner::run(&full_scan, service, "run", "scan", false),
+    )
+    .await
+    .unwrap();
+    server.join().unwrap();
+    assert!(matches!(result, Err(runner::Error::Configuration)));
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
