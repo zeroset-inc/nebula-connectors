@@ -123,6 +123,68 @@
    ]
   },
   {
+   "id": "users.history.list",
+   "caller": "runner",
+   "method": "GET",
+   "host": "gmail.googleapis.com",
+   "path": "/gmail/v1/users/me/history",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,256}$"
+     },
+     "startHistoryId": {
+      "type": "string",
+      "pattern": "^[0-9]{1,20}$"
+     },
+     "maxResults": {
+      "enum": [
+       "1",
+       "2",
+       "4"
+      ]
+     },
+     "pageToken": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "label",
+     "startHistoryId",
+     "maxResults"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "labelId": "label",
+    "startHistoryId": "startHistoryId",
+    "maxResults": "maxResults",
+    "pageToken": "pageToken"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 524288,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "gmail",
+     "scope": "account",
+     "name": "units",
+     "cost": 2,
+     "capacity": 12000,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_argument": "label",
+   "resource_arguments": [
+    "label"
+   ]
+  },
+  {
    "id": "users.messages.get",
    "caller": "runner",
    "method": "GET",

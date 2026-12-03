@@ -187,12 +187,20 @@ there is no plain one, behind the subject, sender, recipients and date, up to
 96 KiB. Attachments are never read; empty and larger bodies are skipped with
 presence, and a message that cannot be read fails alone. The source revision is
 the message ID, since Gmail messages do not change. Authority is the Google
-account's numeric ID, as for Drive.
+account's numeric ID, as for Drive. Every run records the mailbox history ID
+before reading. An incremental run reads each selected label's history after
+the previous run's ID; it rereads messages added, relabeled, trashed or marked
+as spam, and withdraws those deleted or no longer in a selected label outside
+Trash and Spam. A message read that may succeed later, or that Gmail refuses
+with 403, fails the incremental run instead of failing alone. Expired history
+(Gmail's 404), or a history record too large for the broker, restarts a
+complete inventory.
 
-`nebula-connectors/policies/gmail-v1.json` permits four read operations. Label
-listings bind the label to a selected container; message reads name a message
-ID that the broker records but cannot yet trace to a selected label. Gmail
-component tests use the same HTTP service stub; they are not live Gmail tests.
+`nebula-connectors/policies/gmail-v1.json` permits five read operations. Label
+listings and history reads bind the label to a selected container; message
+reads name a message ID that the broker records but cannot yet trace to a
+selected label. Gmail component tests use the same HTTP service stub; they are
+not live Gmail tests.
 
 The Microsoft 365 ports read through Microsoft Graph for a work account,
 whose authority is its Entra object ID. OneDrive inventories the files directly

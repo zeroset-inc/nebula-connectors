@@ -238,6 +238,9 @@ enum Fetched {
     Failed(&'static str),
 }
 
+/// Google answers some rate limits with 403, which the broker marks
+/// retryable, so a retryable failure fails only this file and a 403 means
+/// access denied only when the broker would not retry it.
 async fn fetch(context: &Context, file: &File, text: &Text, max_bytes: u64) -> Result<Fetched> {
     let mut arguments = json!({"file":file.id});
     if let Some(export) = text.export {
@@ -249,6 +252,9 @@ async fn fetch(context: &Context, file: &File, text: &Text, max_bytes: u64) -> R
     let body = match broker_read_bounded(context, text.operation, arguments, Some(max_bytes)).await
     {
         Ok(response) => response.body,
+        Err(ClientError::Provider(failure)) if failure.retryable => {
+            return Ok(Fetched::Failed("fetch_failed"));
+        }
         Err(ClientError::Provider(failure)) => {
             return Ok(match (failure.code, failure.provider_status) {
                 (ProviderFailureCode::ResponseLimit, _) => Fetched::Skipped("too_large"),
