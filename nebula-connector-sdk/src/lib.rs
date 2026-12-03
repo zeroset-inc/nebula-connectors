@@ -15,7 +15,7 @@ pub mod client;
 pub use client::{Client, ClientError, Receipt, Run};
 
 pub mod connector;
-pub use connector::{Connector, ConnectorError, Context, Page, Specification};
+pub use connector::{ChangeFeed, Connector, ConnectorError, Context, Page, Specification};
 
 pub mod runner;
 pub mod scope;

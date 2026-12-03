@@ -46,8 +46,9 @@ capabilities/configuration and passes explicit scan mode, scope and authority to
 adapter. One page stays in memory until its batch/checkpoint is accepted. Identical
 batch retries never re-read the page; restart with the same run ID recovers the
 accepted cursor or completed result. After lease expiry, use a new run ID with the
-same scan ID to resume that inventory. Cursor-version mismatch requires migration
-or a fresh complete scan.
+same scan ID to resume that inventory. A cursor of another version is reported as
+`provider_cursor_expired`, so the service restarts the scan as a complete
+inventory from an empty cursor.
 
 `Context.scope` is a validated `scope::Filter`. Use `select` on item metadata before
 downloading; its selection/reason distinguishes exclusions from missing metadata.
@@ -60,6 +61,25 @@ one hour. Lease renewal runs during provider reads, using database-reported dura
 and a monotonic deadline; transient retries stay within that deadline. Cancellation
 stops renewal and pending reads. Full inventories alone emit `snapshot_complete`;
 incremental completion cannot authorize absence reconciliation.
+
+Every connector implements `Connector::read`, the complete inventory. To read
+incrementally, implement `ChangeFeed` and return it from `Connector::changes`;
+complete-inventory runs call `read` and incremental runs call `read_changes`.
+The full scan stays the fallback whenever the service cannot continue the feed.
+Neither scan mode is declared: in the specification that runners report and
+`spec` prints, `capabilities.complete_inventory` is always true and
+`capabilities.incremental` follows from `changes`. Raise `cursor_version` when
+adding a change feed, so the service never continues from a cursor an older
+connector wrote. Every complete inventory must end with a cursor that can start
+an incremental run: a change-feed position that misses no change made after the
+listing began. Capture it before the listing and carry it through each
+intermediate page cursor, unless the provider documents the listing's final
+cursor as continuing with later changes. An incremental run emits upserts for
+changed items in scope. It emits `withdraw` events only for deletions and scope
+exits the feed ties to an item's stable ID, and leaves the rest to the next
+complete inventory. When the provider rejects the cursor, return
+`ConnectorError::CursorExpired`; the service then starts a complete inventory.
+Read a change feed only through broker operations bound to a selected container.
 
 An adapter error is reported to `POST …/runs/{run}/fail` as `{fence, code}`.
 Only the fixed `ConnectorError` codes are sent; provider bodies and credentials
@@ -97,6 +117,21 @@ remaining seconds and cannot replace a newer credential. Work polls send
 `protocol_version: 1`, supported providers, and free assignment slots (`limit` 0–4).
 A zero-slot poll maintains liveness without claiming work. Revoking the runner stops
 all bindings; removing one binding leaves its other connections intact.
+
+While the service's latest work reply lists both `cursor_versions` and
+`incremental_providers` in `Runner-Poll-Fields`, polls also send them: each
+supported provider's adapter `cursor_version`, and the sorted providers whose
+adapters read incrementally. Older services reject unknown fields. A runner that
+sends no versions counts as version 1 for every provider, so its first poll
+claims nothing and returns at once. If a poll that carries the fields is
+rejected with `400`, the runner waits for `Retry-After` and probes again. When
+the reply no longer lists the fields, the service was rolled back and the runner
+continues without them; otherwise it stops with the rejection.
+
+Deploy a Nebula service that lists both fields before adopting runners that
+report versions, and roll back runners before the service. A connection served
+by runners at different cursor versions restarts an unfinished scan whenever it
+passes between them, so keep one runner version per provider.
 
 `nebula-connector slack spec` prints capabilities. `nebula-connector slack run`
 reads a private JSON file named by `CONNECTOR_RUN_FILE`, containing `endpoint`,
