@@ -5,7 +5,7 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 use nebula_connector_sdk::{
-    ClientError, Connector, ConnectorError, Context, Page, Specification,
+    ChangeFeed, ClientError, Connector, ConnectorError, Context, Page, Specification,
     client::ProviderFailureCode,
     connector::{Capabilities, Resource, ResourcePage, stable_id},
     protocol::{ConnectorEvent, ItemMetadata},
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{
     common::{Cursor, Response, Result, broker_read, observed_now, request},
-    google::validate_account,
+    google::{validate_account, validate_context},
 };
 
 /// Messages per inventory page, and changed messages per incremental page.
@@ -145,6 +145,26 @@ impl Connector for Gmail {
     {
         Box::pin(read(context, cursor))
     }
+
+    fn changes(&self) -> Option<&dyn ChangeFeed> {
+        Some(self)
+    }
+}
+
+impl ChangeFeed for Gmail {
+    fn read_changes<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        context: &'life1 Context,
+        cursor: &'life2 Value,
+    ) -> Response<'async_trait, Page>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(read_changes(context, cursor))
+    }
 }
 
 /// Gmail message IDs are hexadecimal.
@@ -206,15 +226,19 @@ impl Position {
 }
 
 async fn read(context: &Context, value: &Value) -> Result<Page> {
+    validate_context(context)?;
+    let labels = context.scope.containers();
+    let mut position = Position::parse(value, labels.len(), true)?;
+    if position.history.is_empty() {
+        position.history = mailbox_history(context).await?;
+    }
+    inventory_page(context, labels, position).await
+}
+
+async fn read_changes(context: &Context, value: &Value) -> Result<Page> {
     validate_account(context)?;
     let labels = context.scope.containers();
-    let mut position = Position::parse(value, labels.len(), context.complete_inventory)?;
-    if context.complete_inventory {
-        if position.history.is_empty() {
-            position.history = mailbox_history(context).await?;
-        }
-        return inventory_page(context, labels, position).await;
-    }
+    let mut position = Position::parse(value, labels.len(), false)?;
     if position.since.is_empty() {
         position = Position {
             since: position.history,
