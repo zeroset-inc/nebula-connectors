@@ -220,7 +220,10 @@ struct WorkPoll {
 }
 enum PollFields {
     Unknown,
-    Rejected(Failure),
+    Rejected {
+        failure: Failure,
+        carried_recursion: bool,
+    },
     Unlisted,
     Listed,
 }
@@ -260,22 +263,26 @@ impl WorkPoll {
         // provider, so claim nothing until the service says whether it
         // accepts them.
         let (limit, wait_seconds) = match self.fields {
-            PollFields::Unknown | PollFields::Rejected(_) => (0, 0),
+            PollFields::Unknown | PollFields::Rejected { .. } => (0, 0),
             PollFields::Unlisted | PollFields::Listed => (free, 30),
         };
         let mut body = json!({"protocol_version":1,"version":env!("CARGO_PKG_VERSION"),"providers":self.providers,"limit":limit,"wait_seconds":wait_seconds});
         let carries_fields = matches!(self.fields, PollFields::Listed);
+        let carries_recursion = carries_fields && self.lists_recursion;
         if carries_fields {
             body["cursor_versions"] = json!(self.cursor_versions);
             body["incremental_providers"] = json!(self.incremental_providers);
-            if self.lists_recursion {
-                body["recursion"] = json!(self.recursion);
-            }
+        }
+        if carries_recursion {
+            body["recursion"] = json!(self.recursion);
         }
         let (headers, value) = match transport.exchange(path, Some(access), &body).await {
             Ok(reply) => reply,
             Err(failure) if carries_fields && failure.bad_request => {
-                self.fields = PollFields::Rejected(failure.clone());
+                self.fields = PollFields::Rejected {
+                    failure: failure.clone(),
+                    carried_recursion: carries_recursion,
+                };
                 return Err(Failure {
                     retryable: true,
                     ..failure
@@ -301,10 +308,15 @@ impl WorkPoll {
                 PollFields::Unlisted
             },
         );
-        // A service rolled back to a version without the fields stops listing
-        // them; one that still lists them rejected this runner's report.
-        if let PollFields::Rejected(failure) = previous
+        // A service rolled back to a version without some fields stops listing
+        // them; one that still lists every field the rejected poll carried
+        // rejected this runner's report.
+        if let PollFields::Rejected {
+            failure,
+            carried_recursion,
+        } = previous
             && lists_fields
+            && (self.lists_recursion || !carried_recursion)
         {
             return Err(failure);
         }

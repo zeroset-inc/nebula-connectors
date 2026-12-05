@@ -54,6 +54,8 @@ struct Observed {
     rejection_rolls_back: bool,
     accepts_poll_fields: bool,
     lists_recursion: bool,
+    rejects_recursion: bool,
+    recursion_rolls_back: bool,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -79,6 +81,8 @@ impl Fixture {
             rejection_rolls_back: false,
             accepts_poll_fields: false,
             lists_recursion: false,
+            rejects_recursion: false,
+            recursion_rolls_back: false,
         }));
         let router=Router::new().route("/v1/runner-pairings",post(||async{Json(json!({"pairing_id":"rp_one","user_code":"BCDF-GHJK","expires_in":600,"interval":1}))}))
         .route("/v1/runner-pairings/{pairing}/token",post(pair))
@@ -175,9 +179,14 @@ async fn work(State(state): State<Arc<Mutex<Observed>>>, Json(body): Json<Value>
     assert_eq!(body["protocol_version"], 1);
     let mut state = state.lock().await;
     state.work_polls.push(body.clone());
-    let rejected = body.get("cursor_versions").is_some() && !state.accepts_poll_fields;
+    let rejected_recursion = body.get("recursion").is_some() && state.rejects_recursion;
+    let rejected =
+        body.get("cursor_versions").is_some() && !state.accepts_poll_fields || rejected_recursion;
     if rejected && state.rejection_rolls_back {
         state.lists_cursor_versions = false;
+    }
+    if rejected_recursion && state.recursion_rolls_back {
+        state.lists_recursion = false;
     }
     let listed = if state.lists_recursion {
         "cursor_versions,incremental_providers,recursion"
@@ -356,4 +365,53 @@ async fn executable_reports_each_providers_recursion_only_once_the_service_lists
             );
         }
     }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_keeps_working_without_recursion_after_a_service_stops_listing_it() {
+    let fixture = Fixture::new().await;
+    assert!(fixture.command("pair").finish().await.status.success());
+    {
+        let mut state = fixture.state.lock().await;
+        state.lists_cursor_versions = true;
+        state.accepts_poll_fields = true;
+        state.lists_recursion = true;
+        state.rejects_recursion = true;
+        state.recursion_rolls_back = true;
+    }
+    let mut serve = fixture.command("serve");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fixture.state.lock().await.runs.len() != 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("work claimed after the rejection");
+    assert!(serve.0.as_mut().unwrap().try_wait().unwrap().is_none());
+    let polls = fixture.state.lock().await.work_polls.clone();
+    assert!(polls[1].get("recursion").is_some());
+    assert!(
+        polls[2..]
+            .iter()
+            .all(|poll| poll.get("recursion").is_none())
+    );
+    assert!(polls[3].get("cursor_versions").is_some());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_stops_with_the_rejection_when_the_service_still_lists_recursion() {
+    let fixture = Fixture::new().await;
+    assert!(fixture.command("pair").finish().await.status.success());
+    {
+        let mut state = fixture.state.lock().await;
+        state.lists_cursor_versions = true;
+        state.accepts_poll_fields = true;
+        state.lists_recursion = true;
+        state.rejects_recursion = true;
+    }
+    let output = fixture.command("serve").finish().await;
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "runner_request_rejected_400\n"
+    );
+    assert!(fixture.state.lock().await.runs.is_empty());
 }
