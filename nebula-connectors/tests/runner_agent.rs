@@ -52,6 +52,8 @@ struct Observed {
     work_polls: Vec<Value>,
     lists_cursor_versions: bool,
     rejection_rolls_back: bool,
+    accepts_poll_fields: bool,
+    lists_recursion: bool,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -75,6 +77,8 @@ impl Fixture {
             work_polls: vec![],
             lists_cursor_versions: false,
             rejection_rolls_back: false,
+            accepts_poll_fields: false,
+            lists_recursion: false,
         }));
         let router=Router::new().route("/v1/runner-pairings",post(||async{Json(json!({"pairing_id":"rp_one","user_code":"BCDF-GHJK","expires_in":600,"interval":1}))}))
         .route("/v1/runner-pairings/{pairing}/token",post(pair))
@@ -171,14 +175,20 @@ async fn work(State(state): State<Arc<Mutex<Observed>>>, Json(body): Json<Value>
     assert_eq!(body["protocol_version"], 1);
     let mut state = state.lock().await;
     state.work_polls.push(body.clone());
-    let rejected = body.get("cursor_versions").is_some();
+    let rejected = body.get("cursor_versions").is_some() && !state.accepts_poll_fields;
     if rejected && state.rejection_rolls_back {
         state.lists_cursor_versions = false;
     }
-    let fields = AppendHeaders(state.lists_cursor_versions.then_some((
-        "Runner-Poll-Fields",
-        "cursor_versions,incremental_providers",
-    )));
+    let listed = if state.lists_recursion {
+        "cursor_versions,incremental_providers,recursion"
+    } else {
+        "cursor_versions,incremental_providers"
+    };
+    let fields = AppendHeaders(
+        state
+            .lists_cursor_versions
+            .then_some(("Runner-Poll-Fields", listed)),
+    );
     if rejected {
         return (
             StatusCode::BAD_REQUEST,
@@ -306,4 +316,44 @@ async fn executable_stops_with_the_rejection_when_the_service_still_lists_cursor
             .collect::<Vec<_>>(),
         [(json!(0), false), (json!(4), true), (json!(0), false)]
     );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executable_reports_each_providers_recursion_only_once_the_service_lists_it() {
+    for lists_recursion in [false, true] {
+        let fixture = Fixture::new().await;
+        assert!(fixture.command("pair").finish().await.status.success());
+        {
+            let mut state = fixture.state.lock().await;
+            state.lists_cursor_versions = true;
+            state.accepts_poll_fields = true;
+            state.lists_recursion = lists_recursion;
+        }
+        let serve = fixture.command("serve");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.state.lock().await.runs.len() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("work claimed");
+        drop(serve);
+        let polls = fixture.state.lock().await.work_polls.clone();
+        assert!(polls[0].get("recursion").is_none());
+        let reported = polls[1].get("recursion");
+        assert_eq!(reported.is_some(), lists_recursion);
+        if let Some(reported) = reported {
+            assert_eq!(
+                reported.as_object().unwrap().len(),
+                polls[1]["providers"].as_array().unwrap().len()
+            );
+            assert_eq!(
+                [
+                    &reported["dropbox"],
+                    &reported["sharepoint"],
+                    &reported["slack"]
+                ],
+                [&json!("optional"), &json!("always"), &json!("never")]
+            );
+        }
+    }
 }

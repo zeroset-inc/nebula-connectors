@@ -5,6 +5,7 @@ use nebula_connector_sdk::{
     client::CredentialMode,
     connector::{Capabilities, Resource, ResourcePage},
     protocol::ConnectorEvent,
+    scope::Recursion,
 };
 use serde_json::{Value, json};
 
@@ -56,6 +57,7 @@ impl Connector for BoxFiles {
                 supported_filters: ["container", "content_type", "created_at", "modified_at"]
                     .map(str::to_owned)
                     .into(),
+                recursion: Recursion::Never,
             },
         }
     }

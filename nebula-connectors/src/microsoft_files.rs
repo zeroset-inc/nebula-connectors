@@ -5,6 +5,7 @@ use nebula_connector_sdk::{
     client::TransferFile,
     connector::{Capabilities, Resource, ResourcePage},
     protocol::ConnectorEvent,
+    scope::Recursion,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -260,6 +261,11 @@ fn specification(files: &Files) -> Specification {
             supported_filters: ["container", "content_type", "created_at", "modified_at"]
                 .map(str::to_owned)
                 .into(),
+            recursion: if files.folder_children.is_some() {
+                Recursion::Always
+            } else {
+                Recursion::Never
+            },
         },
     }
 }

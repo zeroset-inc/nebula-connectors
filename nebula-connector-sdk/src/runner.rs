@@ -77,6 +77,9 @@ pub async fn run(
         &spec.capabilities.supported_filters,
     )
     .map_err(|_| Error::Configuration)?;
+    scope
+        .validate_recursion(spec.capabilities.recursion)
+        .map_err(|_| Error::Configuration)?;
     let started = Instant::now();
     let run = service.begin(run_id, scan_id, complete_inventory).await?;
     if run.scope_revision != connection.scope_revision

@@ -6,6 +6,7 @@ use nebula_connector_sdk::{
     Client,
     connector::{EffectiveSpecification, effective_specification},
     runner,
+    scope::Recursion,
 };
 use reqwest::{
     Client as HttpClient, Url,
@@ -213,7 +214,9 @@ struct WorkPoll {
     providers: Vec<String>,
     cursor_versions: BTreeMap<String, u32>,
     incremental_providers: BTreeSet<String>,
+    recursion: BTreeMap<String, Recursion>,
     fields: PollFields,
+    lists_recursion: bool,
 }
 enum PollFields {
     Unknown,
@@ -227,13 +230,19 @@ impl WorkPoll {
             providers: Vec::new(),
             cursor_versions: BTreeMap::new(),
             incremental_providers: BTreeSet::new(),
+            recursion: BTreeMap::new(),
             fields: PollFields::Unknown,
+            lists_recursion: false,
         };
         for specification in specifications {
             if specification.capabilities.incremental {
                 poll.incremental_providers
                     .insert(specification.provider.clone());
             }
+            poll.recursion.insert(
+                specification.provider.clone(),
+                specification.capabilities.recursion,
+            );
             poll.cursor_versions
                 .insert(specification.provider.clone(), specification.cursor_version);
             poll.providers.push(specification.provider);
@@ -259,6 +268,9 @@ impl WorkPoll {
         if carries_fields {
             body["cursor_versions"] = json!(self.cursor_versions);
             body["incremental_providers"] = json!(self.incremental_providers);
+            if self.lists_recursion {
+                body["recursion"] = json!(self.recursion);
+            }
         }
         let (headers, value) = match transport.exchange(path, Some(access), &body).await {
             Ok(reply) => reply,
@@ -280,6 +292,7 @@ impl WorkPoll {
                 .any(|field| field.trim() == name)
         };
         let lists_fields = listed("cursor_versions") && listed("incremental_providers");
+        self.lists_recursion = lists_fields && listed("recursion");
         let previous = std::mem::replace(
             &mut self.fields,
             if lists_fields {
