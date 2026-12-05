@@ -1,0 +1,201 @@
+[
+ {
+  "name": "recursive_include_under_optional_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}, {"id": "b", "recursive": false}]},
+  "recurring": true,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": true,
+  "metadata": {"container_id": "a"},
+  "selection": "selected",
+  "reason": "in_scope"
+ },
+ {
+  "name": "this_folder_only_under_optional_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": false}]},
+  "recurring": true,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": true,
+  "metadata": {"container_id": "b"},
+  "selection": "excluded",
+  "reason": "filtered"
+ },
+ {
+  "name": "every_include_recursive_under_always_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}, {"id": "b", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "always",
+  "valid": true,
+  "metadata": {"container_id": "b"},
+  "selection": "selected",
+  "reason": "in_scope"
+ },
+ {
+  "name": "this_folder_only_under_always_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}, {"id": "b", "recursive": false}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "always",
+  "valid": false
+ },
+ {
+  "name": "recursive_include_under_never_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "never",
+  "valid": false
+ },
+ {
+  "name": "version_two_under_never_recursion",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": false}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "never",
+  "valid": false
+ },
+ {
+  "name": "version_one_under_always_recursion",
+  "scope": {"containers": ["a"]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "always",
+  "valid": true,
+  "metadata": {"container_id": "a"},
+  "selection": "selected",
+  "reason": "in_scope"
+ },
+ {
+  "name": "version_two_with_time_and_type_filters",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}], "content_types": ["text/plain"], "modified": {"from_ms": 10}},
+  "recurring": true,
+  "supported": ["container", "content_type", "modified_at"],
+  "recursion": "optional",
+  "valid": true,
+  "metadata": {"container_id": "a", "content_type": "text/plain", "modified_at_ms": 9},
+  "selection": "excluded",
+  "reason": "filtered"
+ },
+ {
+  "name": "recurring_version_two_with_modified_upper_bound",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}], "modified": {"to_ms": 10}},
+  "recurring": true,
+  "supported": ["container", "modified_at"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "named_version_one",
+  "scope": {"version": 1, "containers": ["a"]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "unknown_version",
+  "scope": {"version": 3, "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "version_as_string",
+  "scope": {"version": "2", "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "version_as_fraction",
+  "scope": {"version": 2.0, "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "null_version",
+  "scope": {"version": null, "containers": ["a"]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "containers_in_version_two",
+  "scope": {"version": 2, "containers": ["a"], "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "include_in_version_one",
+  "scope": {"containers": ["a"], "include": [{"id": "a", "recursive": true}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "include_without_recursion",
+  "scope": {"version": 2, "include": [{"id": "a"}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "unknown_include_field",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true, "kind": "folder"}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "no_includes",
+  "scope": {"version": 2, "include": []},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "repeated_include",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}, {"id": "a", "recursive": false}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "empty_include_id",
+  "scope": {"version": 2, "include": [{"id": "", "recursive": false}]},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "exclusions",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}], "exclude": []},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ },
+ {
+  "name": "provider_filters",
+  "scope": {"version": 2, "include": [{"id": "a", "recursive": true}], "filters": {}},
+  "recurring": false,
+  "supported": ["container"],
+  "recursion": "optional",
+  "valid": false
+ }
+]

@@ -5,6 +5,7 @@ use nebula_connector_sdk::{
     client::CredentialMode,
     connector::{Capabilities, Resource, ResourcePage},
     protocol::ConnectorEvent,
+    scope::Recursion,
     validation::MAX_CURSOR_BYTES,
 };
 use serde_json::{Value, json};
@@ -37,10 +38,13 @@ fn dropbox_id(value: &str, prefix: &str) -> bool {
 }
 
 /// Managed Dropbox folders: the files directly inside each selected folder,
-/// addressed by folder ID so renames and moves keep the selection. Plain text,
+/// or every file below it when the scope includes its subfolders, addressed
+/// by folder ID so renames and moves keep the selection. A file in a
+/// subfolder belongs to the selected folder it was listed under. Plain text,
 /// Markdown and HTML files are read as they are; other files are observed as
 /// unsupported until file transfer exists. An incremental run reads each
-/// folder's changes since the previous run.
+/// folder's changes since the previous run, below it when its listing was
+/// recursive.
 pub struct Dropbox;
 
 fn validate_context(context: &Context) -> Result<()> {
@@ -72,6 +76,7 @@ impl Connector for Dropbox {
                 supported_filters: ["container", "content_type", "modified_at"]
                     .map(str::to_owned)
                     .into(),
+                recursion: Recursion::Optional,
             },
         }
     }
@@ -375,7 +380,12 @@ async fn next_page(
         )
         .await?
     } else if cursor.page.is_empty() {
-        request(context, "files.list_folder", json!({"folder":folder})).await?
+        let operation = if context.scope.includes_subfolders(folder) {
+            "files.list_folder_recursive"
+        } else {
+            "files.list_folder"
+        };
+        request(context, operation, json!({"folder":folder})).await?
     } else {
         continue_listing(
             context,
@@ -399,7 +409,9 @@ async fn next_page(
                 if !identities.insert(entry_id(entry)?) {
                     return Err(ConnectorError::Response);
                 }
-                // Subfolders are selected on their own, as Drive's are.
+                // A folder entry carries no content. A recursive listing
+                // reports its files as entries of their own; otherwise they
+                // are outside the selection.
                 if tag == "file" {
                     files.push(compact(entry));
                 }

@@ -53,7 +53,17 @@ inventory from an empty cursor.
 `Context.scope` is a validated `scope::Filter`. Use `select` on item metadata before
 downloading; its selection/reason distinguishes exclusions from missing metadata.
 Go admission rechecks the same rules. Both implementations consume
-`fixtures/scope-v1.json`, including half-open time ranges and recurring-sync limits.
+`fixtures/scope-v1.json`, including half-open time ranges and recurring-sync limits,
+and `fixtures/scope-v2.json`.
+
+A version 1 scope lists `containers`; each covers what its connector read before
+scopes chose recursion. A version 2 scope (`"version": 2`) lists `include` entries
+of `id` and `recursive`. `includes_subfolders` reports a version 2 choice and is
+false for version 1. A connector declares `capabilities.recursion`: `never` takes
+only version 1 scopes, `optional` reads either choice, and `always` requires every
+included container to include its subfolders. The runner refuses any other scope as
+a configuration error before the run begins. Attribute an item found below a
+container to the container the scope names, so `select` matches it.
 
 The runner reserves two events for checkpoint/seal, allowing 98 adapter events,
 1 MiB batches and 64 KiB versioned cursors. Each invocation allows 10,000 pages and
@@ -126,7 +136,10 @@ sends no versions counts as version 1 for every provider, so its first poll
 claims nothing and returns at once. If a poll that carries the fields is
 rejected with `400`, the runner waits for `Retry-After` and probes again. When
 the reply no longer lists the fields, the service was rolled back and the runner
-continues without them; otherwise it stops with the rejection.
+continues without them; otherwise it stops with the rejection. While the reply
+also lists `recursion`, those polls send each supported provider's
+`capabilities.recursion` too, so the service can keep a version 2 scope from a
+runner whose connector cannot read it.
 
 Deploy a Nebula service that lists both fields before adopting runners that
 report versions, and roll back runners before the service. A connection served

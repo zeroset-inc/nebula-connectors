@@ -45,11 +45,29 @@ impl TimeRange {
     }
 }
 
+/// How far below a selected container a connector's selection can reach:
+/// never into subfolders, into them at the selector's choice, or always.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recursion {
+    #[default]
+    Never,
+    Optional,
+    Always,
+}
+
 /// Validated scope shared by adapters before download and by the service at admission.
 /// Resolved provider container IDs are exact matches; paths are provider mappings.
+///
+/// A version 1 scope lists `containers`, each covering what its connector read
+/// before scopes chose recursion. A version 2 scope (`"version": 2`) lists
+/// `include` entries of `id` and `recursive`, which says whether the
+/// container's subfolders are included.
 #[derive(Clone, Debug, Serialize)]
 pub struct Filter {
+    version: u8,
     containers: Vec<String>,
+    recursive: Vec<String>,
     content_types: Vec<String>,
     created: TimeRange,
     modified: TimeRange,
@@ -58,10 +76,18 @@ pub struct Filter {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireFilter {
-    containers: Vec<String>,
+    containers: Option<Vec<String>>,
+    include: Option<Vec<WireInclude>>,
     content_types: Option<Vec<String>>,
     created: Option<TimeRange>,
     modified: Option<TimeRange>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireInclude {
+    id: String,
+    recursive: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,9 +132,30 @@ impl Filter {
                 }
             }
         }
+        let version = value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("version"));
         let wire: WireFilter = serde_json::from_value(value).map_err(|_| InvalidScope)?;
+        let (version, containers, recursive) = match (version, wire.containers, wire.include) {
+            (None, Some(containers), None) => (1, containers, Vec::new()),
+            (Some(version), None, Some(include)) if version == 2 => {
+                let recursive = include
+                    .iter()
+                    .filter(|entry| entry.recursive)
+                    .map(|entry| entry.id.clone())
+                    .collect();
+                (
+                    2,
+                    include.into_iter().map(|entry| entry.id).collect(),
+                    recursive,
+                )
+            }
+            _ => return Err(InvalidScope),
+        };
         let filter = Self {
-            containers: wire.containers,
+            version,
+            containers,
+            recursive,
             content_types: wire.content_types.unwrap_or_default(),
             created: wire.created.unwrap_or_default(),
             modified: wire.modified.unwrap_or_default(),
@@ -139,6 +186,25 @@ impl Filter {
 
     pub fn containers(&self) -> &[String] {
         &self.containers
+    }
+
+    /// Whether a version 2 scope includes the container's subfolders. A
+    /// version 1 scope never says so; its connector keeps reading what it read
+    /// before scopes chose recursion.
+    pub fn includes_subfolders(&self, container: &str) -> bool {
+        self.recursive.iter().any(|id| id == container)
+    }
+
+    /// Refuses a version 2 scope whose subfolder choices the connector does
+    /// not offer, as the service refuses one its manifest does not offer. A
+    /// version 1 scope stays valid under any recursion.
+    pub fn validate_recursion(&self, recursion: Recursion) -> Result<(), InvalidScope> {
+        let allowed = match (self.version, recursion) {
+            (1, _) | (_, Recursion::Optional) => true,
+            (_, Recursion::Always) => self.recursive.len() == self.containers.len(),
+            (_, Recursion::Never) => false,
+        };
+        allowed.then_some(()).ok_or(InvalidScope)
     }
 
     /// Missing metadata required by an active filter is an explicit error.

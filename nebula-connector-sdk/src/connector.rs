@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{Client, Run, protocol::ConnectorEvent};
+use crate::{Client, Run, protocol::ConnectorEvent, scope::Recursion};
 
 /// What a connector declares about itself. Which scan modes it supports is not
 /// declared: [`effective_specification`] derives them from its code.
@@ -22,6 +22,9 @@ pub struct Capabilities {
     pub permissions: bool,
     pub original_files: bool,
     pub supported_filters: Vec<String>,
+    /// Which subfolder choices of a version 2 scope the connector reads. It
+    /// must match the provider manifest the service enforces.
+    pub recursion: Recursion,
 }
 
 /// The specification runners report and `spec` prints.
@@ -44,6 +47,7 @@ pub struct EffectiveCapabilities {
     pub permissions: bool,
     pub original_files: bool,
     pub supported_filters: Vec<String>,
+    pub recursion: Recursion,
 }
 
 /// `capabilities.complete_inventory` is always true, because every connector
@@ -63,6 +67,7 @@ pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecificat
         permissions,
         original_files,
         supported_filters,
+        recursion,
     } = capabilities;
     EffectiveSpecification {
         provider,
@@ -76,6 +81,7 @@ pub fn effective_specification(connector: &dyn Connector) -> EffectiveSpecificat
             permissions,
             original_files,
             supported_filters,
+            recursion,
         },
     }
 }

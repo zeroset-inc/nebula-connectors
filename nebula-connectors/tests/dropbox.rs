@@ -106,6 +106,97 @@ async fn dropbox_inventory_reads_text_files_by_id_and_keeps_each_final_listing_c
 }
 
 #[tokio::test]
+async fn dropbox_inventory_lists_a_folder_with_its_subfolders_and_another_without() {
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![
+            account(),
+            json!({"entries":[{".tag":"folder","id":"id:F1","name":"Plans"},
+                {".tag":"folder","id":"id:SUB","name":"2026"},file("id:D1", "deep.txt", true)],
+                "cursor":"r1","has_more":true}),
+            json!("deep"),
+            json!({"entries":[file("id:T1", "top.txt", true)],"cursor":"r2","has_more":false}),
+            json!("top"),
+            json!({"entries":[{".tag":"folder","id":"id:SKIP","name":"Old"},file("id:O1", "only.txt", true)],
+                "cursor":"o1","has_more":false}),
+            json!("only"),
+        ],
+        json!({"version":2,"include":[{"id":"id:F1","recursive":true},{"id":"id:F2","recursive":false}]}),
+    )
+    .await;
+
+    let run = server.run(&Dropbox).await.unwrap();
+    assert_eq!(run.state, "sealed");
+    assert_eq!(
+        server.operations().await,
+        [
+            ("users.get_current_account".to_owned(), json!({})),
+            (
+                "files.list_folder_recursive".to_owned(),
+                json!({"folder":"id:F1"})
+            ),
+            download("id:D1"),
+            (
+                "files.list_folder_continue".to_owned(),
+                json!({"cursor":"r1"})
+            ),
+            download("id:T1"),
+            ("files.list_folder".to_owned(), json!({"folder":"id:F2"})),
+            download("id:O1"),
+        ]
+    );
+    assert_eq!(
+        run.cursor["value"]["feeds"],
+        references([&"r2".to_owned(), &"o1".to_owned()])
+    );
+    let events = server.events().await;
+    for (id, container) in [("id:D1", "id:F1"), ("id:T1", "id:F1"), ("id:O1", "id:F2")] {
+        let observed = of_object(&events, id);
+        assert_eq!(observed[0]["metadata"]["container_id"], container, "{id}");
+        assert_eq!(observed[0]["selection"], "selected", "{id}");
+    }
+    assert!(of_object(&events, "id:SUB").is_empty());
+}
+
+#[tokio::test]
+async fn dropbox_recursive_changes_upsert_files_in_subfolders_and_leave_deletions_to_the_inventory()
+{
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![
+            account(),
+            json!({"entries":[{".tag":"folder","id":"id:NEW","name":"Later"},file("id:N1", "nested.md", true),
+                deleted("gone.txt")],"cursor":"r3","has_more":false}),
+            json!("# Nested"),
+        ],
+        json!({"version":2,"include":[{"id":"id:F1","recursive":true}]}),
+    )
+    .await;
+
+    let run = server
+        .run_incremental(&Dropbox, json!({"feeds":[reference("r2")]}))
+        .await
+        .unwrap();
+    assert_eq!(run.state, "sealed");
+    assert_eq!(
+        server.operations().await,
+        [
+            ("users.get_current_account".to_owned(), json!({})),
+            changes("id:F1", "r2"),
+            download("id:N1"),
+        ]
+    );
+    assert_eq!(run.cursor["value"]["feeds"], json!([reference("r3")]));
+    let events = server.events().await;
+    let nested = of_object(&events, "id:N1");
+    assert_eq!(nested[0]["metadata"]["container_id"], "id:F1");
+    assert_eq!(nested[1]["content"]["text"], "# Nested");
+    assert!(!withdraws(&events));
+}
+
+#[tokio::test]
 async fn dropbox_changes_upsert_files_across_pages_and_leave_deletions_to_the_inventory() {
     let server = Server::start_as(
         "dropbox",
