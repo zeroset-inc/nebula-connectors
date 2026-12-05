@@ -5,7 +5,7 @@ use nebula_connector_sdk::{
     client::{ProtocolLimits, ProviderFailure, ProviderFailureCode},
     connector::{Capabilities, Resource, ResourcePage, stable_id},
     protocol::{ConnectorEvent, ItemMetadata},
-    scope::Selection,
+    scope::{Recursion, Selection},
     validation::{MAX_BATCH_BYTES, MAX_CURSOR_BYTES},
 };
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ impl Connector for Outlook {
                 supported_filters: ["container", "created_at", "modified_at"]
                     .map(str::to_owned)
                     .into(),
+                recursion: Recursion::Never,
             },
         }
     }
@@ -300,7 +301,7 @@ async fn list(context: &Context, folder: &str, position: &mut Position) -> Resul
                     failure
                 }
                 Err(ClientError::Provider(failure))
-                    if matches!(failure.provider_status, 401 | 403 | 404) =>
+                    if !failure.retryable && matches!(failure.provider_status, 401 | 403 | 404) =>
                 {
                     return Err(ConnectorError::Permission);
                 }

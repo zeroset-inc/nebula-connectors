@@ -53,7 +53,17 @@ inventory from an empty cursor.
 `Context.scope` is a validated `scope::Filter`. Use `select` on item metadata before
 downloading; its selection/reason distinguishes exclusions from missing metadata.
 Go admission rechecks the same rules. Both implementations consume
-`fixtures/scope-v1.json`, including half-open time ranges and recurring-sync limits.
+`fixtures/scope-v1.json`, including half-open time ranges and recurring-sync limits,
+and `fixtures/scope-v2.json`.
+
+A version 1 scope lists `containers`; each covers what its connector read before
+scopes chose recursion. A version 2 scope (`"version": 2`) lists `include` entries
+of `id` and `recursive`. `includes_subfolders` reports a version 2 choice and is
+false for version 1. A connector declares `capabilities.recursion`: `never` takes
+only version 1 scopes, `optional` reads either choice, and `always` requires every
+included container to include its subfolders. The runner refuses any other scope as
+a configuration error before the run begins. Attribute an item found below a
+container to the container the scope names, so `select` matches it.
 
 The runner reserves two events for checkpoint/seal, allowing 98 adapter events,
 1 MiB batches and 64 KiB versioned cursors. Each invocation allows 10,000 pages and
@@ -126,7 +136,10 @@ sends no versions counts as version 1 for every provider, so its first poll
 claims nothing and returns at once. If a poll that carries the fields is
 rejected with `400`, the runner waits for `Retry-After` and probes again. When
 the reply no longer lists the fields, the service was rolled back and the runner
-continues without them; otherwise it stops with the rejection.
+continues without them; otherwise it stops with the rejection. While the reply
+also lists `recursion`, those polls send each supported provider's
+`capabilities.recursion` too, so the service can keep a version 2 scope from a
+runner whose connector cannot read it.
 
 Deploy a Nebula service that lists both fields before adopting runners that
 report versions, and roll back runners before the service. A connection served
@@ -187,12 +200,20 @@ there is no plain one, behind the subject, sender, recipients and date, up to
 96 KiB. Attachments are never read; empty and larger bodies are skipped with
 presence, and a message that cannot be read fails alone. The source revision is
 the message ID, since Gmail messages do not change. Authority is the Google
-account's numeric ID, as for Drive.
+account's numeric ID, as for Drive. Every run records the mailbox history ID
+before reading. An incremental run reads each selected label's history after
+the previous run's ID; it rereads messages added, relabeled, trashed or marked
+as spam, and withdraws those deleted or no longer in a selected label outside
+Trash and Spam. A message read that may succeed later, or that Gmail refuses
+with 403, fails the incremental run instead of failing alone. Expired history
+(Gmail's 404), or a history record too large for the broker, restarts a
+complete inventory.
 
-`nebula-connectors/policies/gmail-v1.json` permits four read operations. Label
-listings bind the label to a selected container; message reads name a message
-ID that the broker records but cannot yet trace to a selected label. Gmail
-component tests use the same HTTP service stub; they are not live Gmail tests.
+`nebula-connectors/policies/gmail-v1.json` permits five read operations. Label
+listings and history reads bind the label to a selected container; message
+reads name a message ID that the broker records but cannot yet trace to a
+selected label. Gmail component tests use the same HTTP service stub; they are
+not live Gmail tests.
 
 The Microsoft 365 ports read through Microsoft Graph for a work account,
 whose authority is its Entra object ID. OneDrive inventories the files directly
@@ -274,15 +295,21 @@ downloads follow one redirect to `dl.boxcloud.com` without the credential.
 Dropbox addresses folders by ID; `dropbox-v1.json` builds each listing body
 from the selected folder with a body template, and the continuation takes only
 the cursor Dropbox returned. Dropbox also reads incrementally: an inventory
-keeps each folder's final listing cursor, and the next run continues each
-folder's changes from it, through an operation that names the selected folder,
-although the broker cannot check that the cursor belongs to it. Dropbox reports
-a deletion, or a move out of a folder, only by path, so incremental runs
-withdraw nothing; the next complete inventory, which the service runs at least
-daily, withdraws what is gone. When the folders' cursors outgrow the 64 KiB
-checkpoint, or a folder's final cursor is longer than the catalog's 4,096
-characters, every run reads a complete inventory. A download that still fails
-after the broker's retries fails an incremental run, so the next run reads that
+keeps the SHA-256 of each folder's final listing cursor, and the next run
+continues each folder's changes through `files.list_folder_changes_by_reference`,
+which names the selected folder and that hash. The broker holds the cursor
+itself and sends it only for the folder and connection it was issued to, so
+256 folders' feeds take about 17 KB of the 64 KiB checkpoint however long
+Dropbox's cursors are. Cursor version 3 keeps these hashes; a version-2
+checkpoint, which kept the cursors, is read only after a new complete
+inventory. Version-3 runners need a Nebula service that holds listing cursors
+and pins a catalog with this operation; `files.list_folder_changes` stays for
+version-2 runners. Dropbox reports a deletion, or a move out of a folder, only by
+path, so incremental runs withdraw nothing; the next complete inventory, which
+the service runs at least daily, withdraws what is gone. When a folder's final
+cursor is longer than the catalog's 4,096 characters, the longest the broker
+holds, every run reads a complete inventory. A download that still fails after
+the broker's retries fails an incremental run, so the next run reads that
 change again; an inventory records it as failed. A page larger than requested
 is read two files at a time, and pages without files share a batch, up to 148
 listing requests, so that a run's reads stay within a quarter of the account's

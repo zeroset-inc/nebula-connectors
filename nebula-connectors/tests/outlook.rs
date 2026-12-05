@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use common::{Server, of_object};
+use nebula_connector_sdk::{ConnectorError, runner};
 use nebula_connectors::outlook::Outlook;
 use serde_json::{Value, json};
 
@@ -39,7 +40,8 @@ fn largest_body() -> String {
 struct Mailbox {
     messages: Vec<Value>,
     unrenderable: Vec<&'static str>,
-    throttled: bool,
+    /// The status Graph refuses every listing with, as a quota limit.
+    throttled: Option<u64>,
     refusals: Arc<AtomicUsize>,
     rule: Value,
 }
@@ -58,7 +60,7 @@ impl Mailbox {
         Self {
             messages,
             unrenderable: vec![],
-            throttled: false,
+            throttled: None,
             refusals: Arc::default(),
             rule,
         }
@@ -88,8 +90,8 @@ impl Mailbox {
         ) else {
             return refused;
         };
-        if self.throttled {
-            return self.refuse(json!({"provider_status":429,"code":"provider_rejected",
+        if let Some(status) = self.throttled {
+            return self.refuse(json!({"provider_status":status,"code":"provider_rejected",
                 "retryable":true,"retry_after_seconds":300}));
         }
         let skip = arguments["skip"]
@@ -332,7 +334,7 @@ async fn a_message_graph_cannot_render_is_observed_as_failed_and_the_rest_are_re
 #[tokio::test]
 async fn a_throttled_listing_is_not_asked_for_at_a_smaller_size() {
     let mut mailbox = Mailbox::new(messages(60, "Revenue up 4%"));
-    mailbox.throttled = true;
+    mailbox.throttled = Some(429);
     let server = inbox(mailbox).await;
 
     assert!(server.run(&Outlook).await.is_err());
@@ -340,6 +342,19 @@ async fn a_throttled_listing_is_not_asked_for_at_a_smaller_size() {
     assert_eq!(operations.len(), 2);
     assert_eq!(operations[1].1["top"], "48");
     assert!(server.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_quota_limit_answered_403_on_a_listing_is_not_a_permission_failure() {
+    let mut mailbox = Mailbox::new(messages(60, "Revenue up 4%"));
+    mailbox.throttled = Some(403);
+    let server = inbox(mailbox).await;
+
+    assert!(matches!(
+        server.run(&Outlook).await,
+        Err(runner::Error::Connector(ConnectorError::Transport(_)))
+    ));
+    assert_eq!(server.operations().await.len(), 2);
 }
 
 #[tokio::test]

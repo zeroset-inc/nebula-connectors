@@ -2,7 +2,7 @@ use nebula_connector_sdk::{
     Connector, ConnectorError, Context, Page, Specification,
     connector::{Capabilities, Resource, ResourcePage, stable_id},
     protocol::{ConnectorEvent, ItemMetadata},
-    scope::Selection,
+    scope::{Recursion, Selection},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,7 @@ impl Connector for Teams {
                 supported_filters: ["container", "created_at", "modified_at"]
                     .map(str::to_owned)
                     .into(),
+                recursion: Recursion::Never,
             },
         }
     }

@@ -11,6 +11,7 @@ use nebula_connector_sdk::{
     ChangeFeed, Client, Connector, ConnectorError, Context, Page, Specification,
     connector::{Capabilities, ResourcePage, effective_specification},
     runner,
+    scope::Recursion,
 };
 use serde_json::{Value, json};
 
@@ -43,6 +44,7 @@ impl Connector for Reader {
                 permissions: false,
                 original_files: false,
                 supported_filters: vec!["container".into()],
+                recursion: Recursion::Never,
             },
         }
     }
@@ -145,6 +147,8 @@ async fn invalid_scope_stops_before_run_admission_and_provider_work() {
         json!({"containers":[]}),
         json!({"containers":["folder","folder"]}),
         json!({"containers":["folder"],"unknown":true}),
+        json!({"version":2,"include":[{"id":"folder","recursive":true}]}),
+        json!({"version":2,"include":[{"id":"folder","recursive":false}]}),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let service = client(&listener);
@@ -323,7 +327,7 @@ async fn a_connector_without_a_change_feed_reports_and_runs_only_complete_invent
     );
     assert_eq!(
         serde_json::to_value(effective_specification(&full_scan)).unwrap()["capabilities"],
-        json!({"managed":true,"incremental":false,"complete_inventory":true,"permissions":false,"original_files":false,"supported_filters":["container"]})
+        json!({"managed":true,"incremental":false,"complete_inventory":true,"permissions":false,"original_files":false,"supported_filters":["container"],"recursion":"never"})
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let service = client(&listener);

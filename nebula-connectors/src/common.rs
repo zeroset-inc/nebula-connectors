@@ -17,12 +17,14 @@ pub(crate) type Result<T> = std::result::Result<T, ConnectorError>;
 pub(crate) type Response<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// Reads through the broker; losing access to the requested resource is a
-/// permission failure for the whole run.
+/// permission failure for the whole run. Providers also answer some quota
+/// limits with 403, which the broker marks retryable; those fail the run as
+/// transport failures.
 pub(crate) async fn request(context: &Context, operation: &str, arguments: Value) -> Result<Value> {
     match broker_read(context, operation, arguments).await {
         Ok(response) => Ok(response.body),
         Err(ClientError::Provider(failure))
-            if matches!(failure.provider_status, 401 | 403 | 404) =>
+            if !failure.retryable && matches!(failure.provider_status, 401 | 403 | 404) =>
         {
             Err(ConnectorError::Permission)
         }
@@ -254,13 +256,19 @@ impl Cursor {
     pub(crate) fn parse(value: &Value, containers: usize) -> Result<Self> {
         let cursor: Self =
             serde_json::from_value(value.clone()).map_err(|_| ConnectorError::CursorExpired)?;
-        if cursor.container > containers
-            || cursor.page.len() > 4096
-            || cursor.container == containers && !cursor.page.is_empty()
+        cursor.within(containers)?;
+        Ok(cursor)
+    }
+
+    /// Checks a cursor decoded as part of a provider's own cursor.
+    pub(crate) fn within(&self, containers: usize) -> Result<()> {
+        if self.container > containers
+            || self.page.len() > 4096
+            || self.container == containers && !self.page.is_empty()
         {
             return Err(ConnectorError::CursorExpired);
         }
-        Ok(cursor)
+        Ok(())
     }
 
     /// Moves to the next container once the provider has no further page.

@@ -147,8 +147,19 @@ impl Server {
         connector: &dyn Connector,
         cursor: Value,
     ) -> Result<Run, runner::Error> {
-        self.state.lock().await.run.cursor =
-            json!({"version":connector.specification().cursor_version,"value":cursor});
+        let version = connector.specification().cursor_version;
+        self.run_incremental_from(connector, json!({"version":version,"value":cursor}))
+            .await
+    }
+
+    /// Runs an incremental scan that continues from a stored checkpoint,
+    /// which names the cursor version that wrote it.
+    pub async fn run_incremental_from(
+        &self,
+        connector: &dyn Connector,
+        checkpoint: Value,
+    ) -> Result<Run, runner::Error> {
+        self.state.lock().await.run.cursor = checkpoint;
         tokio::time::timeout(
             Duration::from_secs(5),
             runner::run(connector, self.client(), "run", "scan", false),
