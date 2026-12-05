@@ -8,6 +8,7 @@ use nebula_connector_sdk::{
     validation::MAX_CURSOR_BYTES,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     common::{Response, Result, observed_now, request, timestamp_ms},
@@ -15,8 +16,9 @@ use crate::{
 };
 
 const REPRESENTATION: &str = "dropbox-text-v1";
-const CURSOR_VERSION: u32 = 2;
-/// The longest Dropbox cursor the catalog passes back to Dropbox.
+const CURSOR_VERSION: u32 = 3;
+/// The longest Dropbox cursor the catalog passes back to Dropbox, and the
+/// longest the broker holds for a change feed by reference.
 const MAX_LISTING_CURSOR: usize = 4096;
 /// Provider requests in one read: the catalog's 600-request burst per account
 /// divided among its 4 concurrent requests, so concurrent reads never wait for
@@ -174,9 +176,11 @@ struct Cursor {
     container: usize,
     /// Dropbox's cursor within the current folder's inventory listing.
     page: String,
-    /// Each read folder's `list_folder` cursor, which continues with the
-    /// folder's later changes. An inventory whose feeds outgrew the cursor
-    /// keeps none.
+    /// For each read folder, the SHA-256 of its `list_folder` cursor, which
+    /// continues with the folder's later changes. The broker holds the
+    /// cursor itself, so every selected folder's feed fits the checkpoint
+    /// however long Dropbox's cursors are. An inventory whose final cursor is
+    /// too long for the broker to hold keeps none.
     feeds: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     held: Option<Held>,
@@ -204,10 +208,7 @@ impl Cursor {
             || cursor.container > folders.len()
             || cursor.container == folders.len() && !cursor.page.is_empty()
             || cursor.page.len() > MAX_LISTING_CURSOR
-            || cursor
-                .feeds
-                .iter()
-                .any(|feed| feed.is_empty() || feed.len() > MAX_LISTING_CURSOR)
+            || !cursor.feeds.iter().all(|feed| is_reference(feed))
             || cursor
                 .held
                 .as_ref()
@@ -219,9 +220,10 @@ impl Cursor {
     }
 
     /// Moves past a page. Dropbox publishes no cursor limit, but the catalog
-    /// sends back at most `MAX_LISTING_CURSOR`: a finished folder's longer
-    /// cursor leaves the inventory without feeds, and a longer cursor that
-    /// would continue a listing or feed cannot be sent.
+    /// sends back, and the broker holds, at most `MAX_LISTING_CURSOR`: a
+    /// finished folder's longer cursor leaves the inventory without feeds,
+    /// and a longer cursor that would continue a listing or feed cannot be
+    /// sent.
     fn advance(&mut self, complete_inventory: bool, next: &str, has_more: bool) -> Result<()> {
         let sendable = next.len() <= MAX_LISTING_CURSOR;
         if complete_inventory {
@@ -235,7 +237,7 @@ impl Cursor {
             let feeds_kept = self.feeds.len() == self.container;
             if !has_more && feeds_kept {
                 if sendable {
-                    self.feeds.push(next.to_owned());
+                    self.feeds.push(reference(next));
                 } else {
                     self.feeds.clear();
                 }
@@ -244,11 +246,12 @@ impl Cursor {
             if !sendable {
                 return Err(ConnectorError::CursorExpired);
             }
+            let next = reference(next);
             let feed = &mut self.feeds[self.container];
             if has_more && *feed == next {
                 return Err(ConnectorError::Response);
             }
-            *feed = next.to_owned();
+            *feed = next;
         }
         if !has_more {
             self.container += 1;
@@ -256,21 +259,13 @@ impl Cursor {
         Ok(())
     }
 
-    /// Drops what the runner cannot checkpoint. An inventory without room for
-    /// the feeds seeds no incremental run; an incremental run without room
-    /// cannot continue, and a new inventory replaces it.
-    fn fit(&mut self, complete_inventory: bool) -> Result<()> {
-        if self.fits() {
-            return Ok(());
-        }
-        if !complete_inventory {
-            return Err(ConnectorError::CursorExpired);
-        }
-        self.feeds.clear();
-        if self.fits() {
-            Ok(())
-        } else {
-            Err(ConnectorError::Response)
+    /// Checks that the runner can checkpoint the cursor. An incremental run
+    /// without room cannot continue, and a new inventory replaces it.
+    fn fit(&self, complete_inventory: bool) -> Result<()> {
+        match (self.fits(), complete_inventory) {
+            (true, _) => Ok(()),
+            (false, true) => Err(ConnectorError::Response),
+            (false, false) => Err(ConnectorError::CursorExpired),
         }
     }
 
@@ -280,6 +275,19 @@ impl Cursor {
         serde_json::to_vec(&json!({"version":CURSOR_VERSION,"value":self}))
             .is_ok_and(|checkpoint| checkpoint.len() <= MAX_CURSOR_BYTES)
     }
+}
+
+/// The SHA-256, in lowercase hexadecimal, by which the broker finds a
+/// Dropbox cursor it holds.
+fn reference(cursor: &str) -> String {
+    format!("{:x}", Sha256::digest(cursor))
+}
+
+fn is_reference(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Reads one page of an inventory or, for an incremental run, of changes; the
@@ -362,8 +370,8 @@ async fn next_page(
     let listing = if !context.complete_inventory {
         continue_listing(
             context,
-            "files.list_folder_changes",
-            json!({"folder":folder,"cursor":cursor.feeds[cursor.container]}),
+            "files.list_folder_changes_by_reference",
+            json!({"folder":folder,"cursor_sha256":cursor.feeds[cursor.container]}),
         )
         .await?
     } else if cursor.page.is_empty() {

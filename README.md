@@ -278,15 +278,21 @@ downloads follow one redirect to `dl.boxcloud.com` without the credential.
 Dropbox addresses folders by ID; `dropbox-v1.json` builds each listing body
 from the selected folder with a body template, and the continuation takes only
 the cursor Dropbox returned. Dropbox also reads incrementally: an inventory
-keeps each folder's final listing cursor, and the next run continues each
-folder's changes from it, through an operation that names the selected folder,
-although the broker cannot check that the cursor belongs to it. Dropbox reports
-a deletion, or a move out of a folder, only by path, so incremental runs
-withdraw nothing; the next complete inventory, which the service runs at least
-daily, withdraws what is gone. When the folders' cursors outgrow the 64 KiB
-checkpoint, or a folder's final cursor is longer than the catalog's 4,096
-characters, every run reads a complete inventory. A download that still fails
-after the broker's retries fails an incremental run, so the next run reads that
+keeps the SHA-256 of each folder's final listing cursor, and the next run
+continues each folder's changes through `files.list_folder_changes_by_reference`,
+which names the selected folder and that hash. The broker holds the cursor
+itself and sends it only for the folder and connection it was issued to, so
+256 folders' feeds take about 17 KB of the 64 KiB checkpoint however long
+Dropbox's cursors are. Cursor version 3 keeps these hashes; a version-2
+checkpoint, which kept the cursors, is read only after a new complete
+inventory. Version-3 runners need a Nebula service that holds listing cursors
+and pins a catalog with this operation; `files.list_folder_changes` stays for
+version-2 runners. Dropbox reports a deletion, or a move out of a folder, only by
+path, so incremental runs withdraw nothing; the next complete inventory, which
+the service runs at least daily, withdraws what is gone. When a folder's final
+cursor is longer than the catalog's 4,096 characters, the longest the broker
+holds, every run reads a complete inventory. A download that still fails after
+the broker's retries fails an incremental run, so the next run reads that
 change again; an inventory records it as failed. A page larger than requested
 is read two files at a time, and pages without files share a batch, up to 148
 listing requests, so that a run's reads stay within a quarter of the account's

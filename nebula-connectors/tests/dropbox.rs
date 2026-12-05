@@ -1,9 +1,10 @@
 mod common;
 
 use common::{Server, of_object};
-use nebula_connector_sdk::{ConnectorError, runner};
+use nebula_connector_sdk::{ConnectorError, runner, validation::MAX_CURSOR_BYTES};
 use nebula_connectors::dropbox::Dropbox;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const ACCOUNT: &str = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc";
 
@@ -22,10 +23,23 @@ fn account() -> Value {
     json!({"account_id":ACCOUNT,"email":"ada@example.com"})
 }
 
+/// The SHA-256 by which the runner names a cursor the broker holds.
+fn reference(cursor: &str) -> String {
+    format!("{:x}", Sha256::digest(cursor))
+}
+
+fn references<'a>(cursors: impl IntoIterator<Item = &'a String>) -> Value {
+    cursors
+        .into_iter()
+        .map(|cursor| reference(cursor))
+        .collect()
+}
+
+/// A change feed request for the cursor the broker holds.
 fn changes(folder: &str, cursor: &str) -> (String, Value) {
     (
-        "files.list_folder_changes".to_owned(),
-        json!({"folder":folder,"cursor":cursor}),
+        "files.list_folder_changes_by_reference".to_owned(),
+        json!({"folder":folder,"cursor_sha256":reference(cursor)}),
     )
 }
 
@@ -76,7 +90,7 @@ async fn dropbox_inventory_reads_text_files_by_id_and_keeps_each_final_listing_c
     );
     assert_eq!(
         run.cursor,
-        json!({"version":2,"value":{"container":0,"page":"","feeds":["c2"]}})
+        json!({"version":3,"value":{"container":0,"page":"","feeds":[reference("c2")]}})
     );
     let events = server.events().await;
     let plan = of_object(&events, "id:A1");
@@ -108,7 +122,7 @@ async fn dropbox_changes_upsert_files_across_pages_and_leave_deletions_to_the_in
     .await;
 
     let run = server
-        .run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
         .await
         .unwrap();
     assert_eq!(run.state, "sealed");
@@ -124,7 +138,7 @@ async fn dropbox_changes_upsert_files_across_pages_and_leave_deletions_to_the_in
     );
     assert_eq!(
         run.cursor["value"],
-        json!({"container":0,"page":"","feeds":["b3"]})
+        json!({"container":0,"page":"","feeds":[reference("b3")]})
     );
     let events = server.events().await;
     assert_eq!(
@@ -154,7 +168,7 @@ async fn dropbox_keeps_a_file_moved_into_a_folder_read_before_the_one_it_left() 
     .await;
 
     let run = server
-        .run_incremental(&Dropbox, json!({"feeds":["b1","a1"]}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1"),reference("a1")]}))
         .await
         .unwrap();
     assert_eq!(run.state, "sealed");
@@ -166,7 +180,10 @@ async fn dropbox_keeps_a_file_moved_into_a_folder_read_before_the_one_it_left() 
             changes("id:FA", "a1")
         ]
     );
-    assert_eq!(run.cursor["value"]["feeds"], json!(["b2", "a2"]));
+    assert_eq!(
+        run.cursor["value"]["feeds"],
+        json!([reference("b2"), reference("a2")])
+    );
     let events = server.events().await;
     assert_eq!(
         of_object(&events, "id:E5")[1]["metadata"]["container_id"],
@@ -193,19 +210,19 @@ async fn dropbox_reads_a_change_page_larger_than_requested_two_files_a_batch() {
         Server::start_as("dropbox", ACCOUNT, replies, json!({"containers":["id:F1"]})).await;
 
     let run = server
-        .run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
         .await
         .unwrap();
     assert_eq!(run.state, "sealed");
     assert_eq!(
         run.cursor["value"],
-        json!({"container":0,"page":"","feeds":["b2"]})
+        json!({"container":0,"page":"","feeds":[reference("b2")]})
     );
     let operations = server.operations().await;
     assert_eq!(
         operations
             .iter()
-            .filter(|(operation, _)| operation == "files.list_folder_changes")
+            .filter(|(operation, _)| operation == "files.list_folder_changes_by_reference")
             .count(),
         1
     );
@@ -251,14 +268,14 @@ async fn dropbox_reads_unchanged_folders_together_and_stops_at_a_change() {
         .collect();
 
     let run = server
-        .run_incremental(&Dropbox, json!({"feeds":start}))
+        .run_incremental(&Dropbox, json!({"feeds":references(&start)}))
         .await
         .unwrap();
     assert_eq!(run.state, "sealed");
     let advanced: Vec<String> = (0..folders.len())
         .map(|index| format!("n{index}"))
         .collect();
-    assert_eq!(run.cursor["value"]["feeds"], json!(advanced));
+    assert_eq!(run.cursor["value"]["feeds"], references(&advanced));
     assert_eq!(server.operations().await.len(), 1 + folders.len() + 1);
     let events = server.events().await;
     let checkpoints = events.iter().filter(|event| event["type"] == "checkpoint");
@@ -266,6 +283,27 @@ async fn dropbox_reads_unchanged_folders_together_and_stops_at_a_change() {
     let change = of_object(&events, "id:C1");
     assert_eq!(change[1]["content"]["text"], "changed");
     assert_eq!(change[1]["metadata"]["container_id"], "id:F200");
+}
+
+#[tokio::test]
+async fn dropbox_change_feed_that_returns_its_own_cursor_with_more_to_read_fails() {
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![
+            account(),
+            json!({"entries":[],"cursor":"b1","has_more":true}),
+        ],
+        json!({"containers":["id:F1"]}),
+    )
+    .await;
+    assert!(matches!(
+        server
+            .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
+            .await,
+        Err(runner::Error::Connector(ConnectorError::Response))
+    ));
+    assert!(server.events().await.is_empty());
 }
 
 #[tokio::test]
@@ -279,7 +317,7 @@ async fn dropbox_reports_an_expired_cursor_when_dropbox_resets_a_listing_or_chan
     )
     .await;
     let incremental = feed
-        .run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
         .await;
     assert!(matches!(
         incremental,
@@ -304,59 +342,111 @@ async fn dropbox_reports_an_expired_cursor_when_dropbox_resets_a_listing_or_chan
     ));
 }
 
-#[tokio::test]
-async fn dropbox_inventory_whose_feeds_outgrow_the_cursor_seeds_no_incremental_run() {
-    let folders: Vec<String> = (0..18).map(|index| format!("id:F{index}")).collect();
-    let mut replies = vec![account()];
-    for index in 0..folders.len() {
-        let cursor = format!("{}{index}", "b".repeat(4000));
-        let entries = [file(&format!("id:D{index}"), "deck.pptx", true)];
-        replies.push(json!({"entries":entries,"cursor":cursor,"has_more":false}));
-    }
-    let scope = json!({"containers":folders});
-    let server = Server::start_as("dropbox", ACCOUNT, replies, scope.clone()).await;
-
-    let run = server.run(&Dropbox).await.unwrap();
-    assert_eq!(run.state, "sealed");
-    assert_eq!(
-        run.cursor["value"],
-        json!({"container":0,"page":"","feeds":[]})
-    );
-    let events = server.events().await;
-    let checkpoints = events.iter().filter(|event| event["type"] == "checkpoint");
-    assert_eq!(checkpoints.count(), folders.len());
-
-    let next = Server::start_as("dropbox", ACCOUNT, vec![account()], scope).await;
-    assert!(matches!(
-        next.run_incremental(&Dropbox, run.cursor["value"].clone())
-            .await,
-        Err(runner::Error::Connector(ConnectorError::CursorExpired))
-    ));
-    assert_eq!(next.operations().await.len(), 1);
+/// A cursor of exactly the longest length the catalog sends back.
+fn longest_cursor(label: String) -> String {
+    format!("{label}{}", "c".repeat(4096 - label.len()))
 }
 
 #[tokio::test]
-async fn dropbox_incremental_run_whose_feeds_outgrow_the_cursor_expires_without_a_batch() {
-    let folders: Vec<String> = (0..17).map(|index| format!("id:F{index}")).collect();
-    let mut replies = vec![account()];
-    for index in 0..folders.len() {
-        let cursor = format!("{}{index}", "n".repeat(4000));
-        replies.push(json!({"entries":[],"cursor":cursor,"has_more":false}));
-    }
-    let server = Server::start_as("dropbox", ACCOUNT, replies, json!({"containers":folders})).await;
-    let start: Vec<String> = (0..folders.len())
-        .map(|index| format!("s{index}"))
+async fn dropbox_keeps_256_folders_feeds_with_the_longest_cursors_and_reads_them_by_reference() {
+    let folders: Vec<String> = (0..256).map(|index| format!("id:F{index}")).collect();
+    let listed: Vec<String> = (0..folders.len())
+        .map(|index| longest_cursor(format!("listed{index}-")))
         .collect();
+    let mut replies = vec![account()];
+    replies.extend(
+        listed
+            .iter()
+            .map(|cursor| json!({"entries":[],"cursor":cursor,"has_more":false})),
+    );
+    let scope = json!({"containers":folders});
+    let inventory = Server::start_as("dropbox", ACCOUNT, replies, scope.clone()).await;
+
+    let run = inventory.run(&Dropbox).await.unwrap();
+    assert_eq!(run.state, "sealed");
+    assert_eq!(run.cursor["value"]["feeds"], references(&listed));
+    assert!(serde_json::to_vec(&run.cursor).unwrap().len() <= MAX_CURSOR_BYTES);
+
+    let changed: Vec<String> = (0..folders.len())
+        .map(|index| longest_cursor(format!("changed{index}-")))
+        .collect();
+    let mut replies = vec![account()];
+    replies.extend(
+        changed
+            .iter()
+            .map(|cursor| json!({"entries":[],"cursor":cursor,"has_more":false})),
+    );
+    let incremental = Server::start_as("dropbox", ACCOUNT, replies, scope).await;
+    let run = incremental
+        .run_incremental(&Dropbox, run.cursor["value"].clone())
+        .await
+        .unwrap();
+    assert_eq!(run.state, "sealed");
+    let requested: Vec<(String, Value)> = folders
+        .iter()
+        .zip(&listed)
+        .map(|(folder, cursor)| changes(folder, cursor))
+        .collect();
+    assert_eq!(incremental.operations().await[1..], requested);
+    assert_eq!(run.cursor["value"]["feeds"], references(&changed));
+}
+
+#[tokio::test]
+async fn dropbox_incremental_run_whose_held_files_outgrow_the_cursor_expires_without_a_batch() {
+    let long_name = format!("{}.txt", "n".repeat(1000));
+    let page: Vec<Value> = (0..60)
+        .map(|index| file(&format!("id:P{index}"), &long_name, true))
+        .collect();
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![
+            account(),
+            json!({"entries":page,"cursor":"b2","has_more":false}),
+            json!("part 0"),
+            json!("part 1"),
+        ],
+        json!({"containers":["id:F1"]}),
+    )
+    .await;
 
     let run = server
-        .run_incremental(&Dropbox, json!({"feeds":start}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
         .await;
     assert!(matches!(
         run,
         Err(runner::Error::Connector(ConnectorError::CursorExpired))
     ));
-    assert_eq!(server.operations().await.len(), 1 + folders.len());
     assert!(server.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn dropbox_reads_no_changes_from_a_version_2_checkpoint_or_from_feeds_that_are_not_references()
+ {
+    let server = Server::start_as(
+        "dropbox",
+        ACCOUNT,
+        vec![account()],
+        json!({"containers":["id:F1"]}),
+    )
+    .await;
+    let version_2 = json!({"version":2,"value":{"container":0,"page":"","feeds":["b1"]}});
+    assert!(matches!(
+        server.run_incremental_from(&Dropbox, version_2).await,
+        Err(runner::Error::CursorVersion)
+    ));
+    assert!(server.operations().await.is_empty());
+
+    assert!(matches!(
+        server
+            .run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+            .await,
+        Err(runner::Error::Connector(ConnectorError::CursorExpired))
+    ));
+    assert_eq!(
+        server.operations().await,
+        [("users.get_current_account".to_owned(), json!({}))]
+    );
 }
 
 #[tokio::test]
@@ -376,7 +466,7 @@ async fn dropbox_incremental_run_fails_without_moving_past_a_file_it_cannot_down
     .await;
 
     let failed = server
-        .run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+        .run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
         .await;
     assert!(matches!(
         failed,
@@ -456,8 +546,9 @@ async fn dropbox_inventory_whose_final_cursor_is_too_long_to_send_seals_without_
     )
     .await;
     assert!(matches!(
-        feed.run_incremental(&Dropbox, json!({"feeds":["b1"]}))
+        feed.run_incremental(&Dropbox, json!({"feeds":[reference("b1")]}))
             .await,
         Err(runner::Error::Connector(ConnectorError::CursorExpired))
     ));
+    assert_eq!(feed.operations().await[1], changes("id:F1", "b1"));
 }
