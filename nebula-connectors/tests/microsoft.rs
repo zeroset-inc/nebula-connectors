@@ -3,7 +3,6 @@ mod common;
 use common::{Server, of_object};
 use nebula_connectors::{
     microsoft_files::{OneDrive, SharePoint},
-    outlook::Outlook,
     teams::Teams,
 };
 use serde_json::{Value, json};
@@ -538,49 +537,6 @@ async fn a_signed_in_account_other_than_the_connection_stops_the_run() {
 
     assert!(server.run(&SharePoint).await.is_err());
     assert_eq!(server.operations().await.len(), 1);
-}
-
-#[tokio::test]
-async fn outlook_reads_each_message_as_text_and_pages_by_skip() {
-    let message = |id: &str, body: &str| {
-        json!({"id":id,"subject":"Q3 plan","from":{"emailAddress":{"name":"Ada","address":"ada@contoso.com"}},
-            "toRecipients":[{"emailAddress":{"address":"team@contoso.com"}}],"receivedDateTime":"2026-10-27T18:46:26Z",
-            "lastModifiedDateTime":"2026-10-27T18:46:26Z","changeKey":format!("ck-{id}"),"body":{"contentType":"text","content":body},
-            "webLink":format!("https://outlook.office365.com/owa/?ItemID={id}")})
-    };
-    let server = Server::start_as(
-        "outlook",
-        ACCOUNT,
-        vec![
-            me(),
-            json!({"value":[{"id":"AAMk1="}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24select=id&%24top=4&%24skip=4"}),
-            message("AAMk1=", "Revenue up 4%"),
-            json!({"value":[{"id":"AAMk2="}]}),
-            json!({"provider_status":404,"code":"provider_rejected"}),
-        ],
-        json!({"containers":["inbox"]}),
-    )
-    .await;
-
-    assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
-    let operations = server.operations().await;
-    assert_eq!(
-        operations[3].1,
-        json!({"folder":"inbox","select":"id","top":"4","skip":"4"})
-    );
-    let events = server.events().await;
-    assert_eq!(
-        of_object(&events, "AAMk1=")[1]["content"]["text"],
-        "Subject: Q3 plan\nFrom: Ada <ada@contoso.com>\nTo: team@contoso.com\nDate: 2026-10-27T18:46:26Z\n\nRevenue up 4%"
-    );
-    let missing = of_object(&events, "AAMk2=");
-    assert_eq!(
-        (
-            missing[0]["outcome"].as_str(),
-            missing[0]["reason"].as_str()
-        ),
-        (Some("failed"), Some("unavailable"))
-    );
 }
 
 #[tokio::test]
