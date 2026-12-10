@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "nebula-connector-sdk"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "nebula-connectors"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -939,6 +939,7 @@ dependencies = [
  "jsonwebtoken",
  "nebula-connector-sdk",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

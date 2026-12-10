@@ -1,6 +1,8 @@
 """Enforce the accepted public-crate dependency boundary without compiling Rust."""
 
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tomllib
 
@@ -12,11 +14,12 @@ ALLOWED = {
     },
     "nebula-connectors": {
         "nebula-connector-sdk", "axum", "base64", "chrono", "clap", "hmac",
-        "jsonwebtoken", "reqwest", "serde", "serde_json", "sha2", "tokio",
-        "uuid", "zeroize",
+        "jsonwebtoken", "reqwest", "rustls", "serde", "serde_json", "sha2",
+        "tokio", "uuid", "zeroize",
     },
 }
 BUILD = {"nebula-connector-sdk": {"serde_json", "typify"}, "nebula-connectors": set()}
+BINARY_TLS_FEATURE = "prefer-post-quantum"
 
 
 def check(root):
@@ -75,7 +78,33 @@ def check(root):
     return errors
 
 
+def binary_tls_errors(root):
+    def cargo(*arguments):
+        return subprocess.run(["cargo", *arguments, "--locked"], cwd=root, capture_output=True, text=True)
+
+    metadata = cargo("metadata", "--no-deps", "--format-version", "1")
+    if metadata.returncode:
+        return [f"cargo metadata failed: {metadata.stderr.strip()}"]
+    packages = [
+        package["name"] for package in json.loads(metadata.stdout)["packages"]
+        if any("bin" in target["kind"] for target in package["targets"])
+    ]
+    if not packages:
+        return ["no package builds a binary"]
+    errors = []
+    for package in packages:
+        tree = cargo("tree", "-p", package, "-e", "normal", "-i", "rustls", "--depth", "0", "--prefix", "none", "-f", "{f}")
+        resolved = [set(line.split(",")) for line in tree.stdout.splitlines()]
+        if tree.returncode:
+            errors.append(f"{package}: cargo tree failed: {tree.stderr.strip()}")
+        elif not resolved or not all(BINARY_TLS_FEATURE in features for features in resolved):
+            errors.append(f"{package}: binaries must resolve rustls with {BINARY_TLS_FEATURE}")
+    return errors
+
+
 if __name__ == "__main__":
-    errors = check(Path(__file__).resolve().parent)
+    root = Path(__file__).resolve().parent
+    # Cargo may fetch dependencies, so it runs only after their sources pass review.
+    errors = check(root) or binary_tls_errors(root)
     print("\n".join(errors) if errors else "Public connector dependency boundary passed")
     sys.exit(bool(errors))

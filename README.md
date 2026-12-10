@@ -32,6 +32,9 @@ cargo test --locked --workspace
 ```
 
 CI runs these checks on Linux x86_64 and ARM64, including Python schema conformance.
+`check.py` also requires each package that builds a binary to resolve rustls with
+`prefer-post-quantum`, so the runner and control runtime offer the hybrid
+X25519MLKEM768 key exchange first in TLS.
 
 Rust tests exercise generated decoding against shared fixtures, runtime integrity
 and byte bounds, and the real HTTP client against a local stub service. Client
