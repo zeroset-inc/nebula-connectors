@@ -19,10 +19,13 @@ use nebula_connector_sdk::{Client, Connector, Run, ValidatedBatch, runner};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+type Responder = Box<dyn FnMut(&Value) -> Value + Send>;
+
 pub struct StateData {
     provider: &'static str,
     authority: &'static str,
     replies: VecDeque<Value>,
+    responder: Option<Responder>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
     eligibility_requests: Vec<Value>,
@@ -65,6 +68,7 @@ impl Server {
             provider: connector,
             authority,
             replies: replies.into(),
+            responder: None,
             requests: vec![],
             eligibility: HashMap::new(),
             eligibility_requests: vec![],
@@ -164,6 +168,13 @@ impl Server {
         .unwrap()
     }
 
+    /// Answers every later provider request with `responder` in place of
+    /// the queued replies. It sees the request's operation and arguments,
+    /// and its reply is treated as a queued one is.
+    pub async fn answer_with(&self, responder: impl FnMut(&Value) -> Value + Send + 'static) {
+        self.state.lock().await.responder = Some(Box::new(responder));
+    }
+
     pub async fn events(&self) -> Vec<Value> {
         let state = self.state.lock().await;
         state
@@ -256,7 +267,11 @@ async fn provider(
 ) -> axum::response::Response {
     let mut state = state.lock().await;
     state.requests.push(request.clone());
-    let Some(body) = state.replies.pop_front() else {
+    let reply = match state.responder.as_mut() {
+        Some(responder) => Some(responder(&request)),
+        None => state.replies.pop_front(),
+    };
+    let Some(body) = reply else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     if let Some(status) = body["provider_status"].as_u64() {
