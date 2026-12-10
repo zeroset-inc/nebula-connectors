@@ -20,6 +20,7 @@ tokio.workspace = true
 zeroize.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 
 [[bin]]
 name = "nebula-connector-control"
