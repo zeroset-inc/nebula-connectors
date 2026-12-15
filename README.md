@@ -4,8 +4,9 @@ Apache-2.0 connector protocol, Rust SDK, provider adapters and shared control ru
 Connectors may use any language; the JSON Schema and shared fixtures define the wire contract.
 
 This is a foundation preview. The Slack adapter supports selected-channel inventories;
-only OneDrive and SharePoint transfer original files, and incremental synchronization
-and the remaining provider ports are incomplete.
+only OneDrive and SharePoint transfer original files, and the Databricks and Snowflake
+table exports await broker support. Incremental synchronization and the remaining
+provider ports are incomplete.
 Publishing this package does not activate a provider or deploy a Nebula service.
 
 `nebula-connector-sdk/schema/protocol-v1.json` is the canonical JSON Schema for
@@ -318,6 +319,70 @@ comments also change. The authority is the user's numeric ID. Issues deleted
 during a scan can shift later ones to pages already read, so the next scan
 restores any it missed. The shared file helpers in `files.rs` also serve the
 OneDrive and SharePoint ports.
+
+The Databricks and Snowflake ports read the tables of each selected schema,
+one item per table, four tables a page. Databricks reads Unity Catalog: a
+container names `catalog.schema`, and the authority is the user's numeric SCIM
+ID. A Snowflake container names `DATABASE.SCHEMA`, and the authority is
+`ACCOUNT/USER`, as `CURRENT_ACCOUNT()` and `CURRENT_USER()` report them.
+Configuration names the host every request goes to, and optionally the
+warehouse that exports tables: `{"workspace_host":
+"dbc-….cloud.databricks.com", "warehouse_id": "…"}` or `{"account_host":
+"<org>-<account>.snowflakecomputing.com", "warehouse": "COMPUTE_WH"}`. Each run
+checks the host against the provider's domains and the token against the
+authority. A selected name must need no quoting: a Databricks catalog or schema
+of letters, digits, `_` and `-`, or a Snowflake database or schema stored as an
+uppercase unquoted identifier without `$`. The pickers list catalogs or
+databases, then their schemas, leaving out `information_schema`; Snowflake's
+continue from the last name a listing returned and drop a repeat of it.
+
+For a selected table that stores data, and whose name needs no quoting, the
+port asks `source-eligibility` about a CSV named `<schema>.<table>.csv`. A
+table the engine imports is exported as a CSV original through `tables.export`,
+under a revision that follows its data: the Delta version in Unity Catalog's
+Delta metadata, or Snowflake's `LAST_ALTERED`, which every insert, update and
+delete moves. Every other table is described as Markdown, up to 96 KiB, as
+`databricks-table-v1` or `snowflake-table-v1`: its kind, owner and comment,
+then one row per column with its type and comment, counting the columns that
+do not fit. That covers views, foreign, external and event tables, a table
+without a version, one the engine refuses (`table_import_required`,
+`too_large`), an export over 64 MiB, and a service or broker that cannot
+export. An export the provider refuses fails only its table. Without a
+configured warehouse the engine is never asked. While the engine answers
+`table_import_required` for CSV files every table is described; once it imports
+them, the same runner exports them. Snowflake listings have no modification
+time, so that port cannot filter by `modified_at`.
+
+`databricks-v1.json` and `snowflake-v1.json` are proposals that the broker
+cannot load yet. They need:
+
+- A host per connection. `"host": "{config.workspace_host}"` names a field of
+  the connection's stored configuration, which the broker fills in, never a
+  runner argument, and `host_patterns` lists the domains it must match.
+- Placeholders inside strings. The path segment `{catalog}.{schema}.{table}`
+  and the export and `LAST_ALTERED` statements embed arguments in a string,
+  and their argument patterns exclude dots and quotes, so a value cannot leave
+  its identifier. `{config.warehouse_id}` and `{config.warehouse}` fill a body
+  value from the configuration.
+- A `statement_csv` response: the broker runs the statement and stores its
+  result as one CSV original. Databricks returns `EXTERNAL_LINKS` chunks, read
+  without the credential from `redirect_hosts`, with a header in the first
+  chunk only; Snowflake returns JSON partitions, whose header comes from
+  `rowType`. A larger or truncated result is `response_limit`. Databricks
+  writes null as `null`, which a string can also hold.
+- OAuth profiles whose token endpoints are on the configured host:
+  Databricks' `/oidc/v1/token` with the `unity-catalog`, `sql` and
+  `offline_access` scopes, and Snowflake's `/oauth/token-request` with one
+  `session:role:` scope. `oauth.rs` has neither.
+
+Neither provider publishes request limits, so the quotas are conservative
+guesses, apart from Databricks' 255 SCIM reads a minute. Not yet checked
+against a live account: the Delta metadata keys, which Databricks documents
+only in an example response; whether Snowflake's table listing includes
+columns, which the port otherwise reads for a selected table; how Snowflake's
+`fromName` treats the name it is given; whether `CURRENT_USER()` needs a
+warehouse; and the storage hosts of Databricks' result links. Component tests
+use the shared HTTP service stub; they are not live tests.
 
 Every catalog also carries `setup.*` operations with `caller: "control"`. They
 are what a connection's picker sends before any run exists, such as listing

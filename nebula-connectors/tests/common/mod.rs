@@ -31,6 +31,7 @@ pub struct StateData {
     batches: Vec<Value>,
     run: Run,
     scope: Value,
+    config: Value,
 }
 
 /// A stand-in Nebula service. Each provider request takes the next reply; a
@@ -86,6 +87,7 @@ impl Server {
                 state: "running".into(),
             },
             scope,
+            config: json!({}),
         }));
         let base = "/v1/workspaces/workspace/collections/collection/connections/connection";
         let router = Router::new()
@@ -121,6 +123,11 @@ impl Server {
             "test-only-nebula-credential",
         )
         .unwrap()
+    }
+
+    /// Sets the connection's provider configuration, `{}` until set.
+    pub async fn configure(&self, config: Value) {
+        self.state.lock().await.config = config;
     }
 
     /// Makes the run resume its scan from a stored checkpoint.
@@ -223,9 +230,10 @@ impl Server {
 }
 
 async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
+    let state = state.lock().await;
     Json(
         json!({"id":"connection","tenant_id":"tenant","workspace_id":"workspace","collection_id":"collection",
-        "provider":state.lock().await.provider,"authority":state.lock().await.authority,"config":{},"scope":state.lock().await.scope,
+        "provider":state.provider,"authority":state.authority,"config":state.config,"scope":state.scope,
         "scope_revision":1,"credential_revision":1,"authorization_revision":1,"fence":1,
         "mode":"hosted","credential_mode":"managed","state":"active","recurring":true}),
     )

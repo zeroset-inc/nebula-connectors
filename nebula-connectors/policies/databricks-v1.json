@@ -1,0 +1,404 @@
+{
+ "version": 1,
+ "provider": "databricks",
+ "revision": "databricks-inventory-v1",
+ "operations": [
+  {
+   "id": "me.get",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.0/preview/scim/v2/Me",
+   "arguments": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 65536,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "scim",
+     "cost": 1,
+     "capacity": 120,
+     "window_seconds": 60,
+     "concurrency": 2
+    }
+   ]
+  },
+  {
+   "id": "schemas.get",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.1/unity-catalog/schemas/{schema}",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}\\.[A-Za-z0-9_-]{1,255}$"
+     }
+    },
+    "required": [
+     "schema"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 65536,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "unity_catalog",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_argument": "schema",
+   "resource_arguments": [
+    "schema"
+   ]
+  },
+  {
+   "id": "tables.list",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.1/unity-catalog/tables",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "catalog_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "schema_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "max_results": {
+      "const": "4"
+     },
+     "page_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+     }
+    },
+    "required": [
+     "catalog_name",
+     "schema_name",
+     "max_results"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "catalog_name": "catalog_name",
+    "schema_name": "schema_name",
+    "max_results": "max_results",
+    "page_token": "page_token"
+   },
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 2097152,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "unity_catalog",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_template": "{catalog_name}.{schema_name}",
+   "resource_arguments": [
+    "catalog_name",
+    "schema_name"
+   ]
+  },
+  {
+   "id": "tables.get",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.1/unity-catalog/tables/{catalog}.{schema}.{table}",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "catalog": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "table": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "include_delta_metadata": {
+      "const": "true"
+     }
+    },
+    "required": [
+     "catalog",
+     "schema",
+     "table",
+     "include_delta_metadata"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "include_delta_metadata": "include_delta_metadata"
+   },
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 2097152,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "unity_catalog",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_template": "{catalog}.{schema}",
+   "resource_arguments": [
+    "catalog",
+    "schema",
+    "table"
+   ]
+  },
+  {
+   "id": "tables.export",
+   "caller": "runner",
+   "method": "POST",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.0/sql/statements",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "catalog": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "table": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     }
+    },
+    "required": [
+     "catalog",
+     "schema",
+     "table"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "Content-Type": "application/json"
+   },
+   "credential": "bearer",
+   "response": "statement_csv",
+   "max_response_bytes": 67108864,
+   "timeout_seconds": 60,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "statements",
+     "cost": 1,
+     "capacity": 30,
+     "window_seconds": 60,
+     "concurrency": 1
+    }
+   ],
+   "body_template": {
+    "warehouse_id": "{config.warehouse_id}",
+    "statement": "SELECT * FROM `{catalog}`.`{schema}`.`{table}`",
+    "disposition": "EXTERNAL_LINKS",
+    "format": "CSV",
+    "wait_timeout": "50s",
+    "on_wait_timeout": "CANCEL",
+    "byte_limit": 67108864
+   },
+   "redirect_hosts": [
+    "*.amazonaws.com",
+    "*.blob.core.windows.net",
+    "*.dfs.core.windows.net",
+    "storage.googleapis.com"
+   ],
+   "container_template": "{catalog}.{schema}",
+   "resource_arguments": [
+    "catalog",
+    "schema",
+    "table"
+   ]
+  },
+  {
+   "id": "setup.catalogs.list",
+   "caller": "control",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.1/unity-catalog/catalogs",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "max_results": {
+      "const": "100"
+     },
+     "page_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+     }
+    },
+    "required": [
+     "max_results"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "max_results": "max_results",
+    "page_token": "page_token"
+   },
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 262144,
+   "timeout_seconds": 15,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "unity_catalog",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ]
+  },
+  {
+   "id": "setup.schemas.list",
+   "caller": "control",
+   "method": "GET",
+   "host": "{config.workspace_host}",
+   "host_patterns": [
+    "*.cloud.databricks.com",
+    "*.azuredatabricks.net",
+    "*.gcp.databricks.com"
+   ],
+   "path": "/api/2.1/unity-catalog/schemas",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "catalog_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "max_results": {
+      "const": "100"
+     },
+     "page_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+     }
+    },
+    "required": [
+     "catalog_name",
+     "max_results"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "catalog_name": "catalog_name",
+    "max_results": "max_results",
+    "page_token": "page_token"
+   },
+   "headers": {
+    "Accept": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 262144,
+   "timeout_seconds": 15,
+   "quotas": [
+    {
+     "namespace": "databricks",
+     "scope": "account",
+     "name": "unity_catalog",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ]
+  }
+ ]
+}

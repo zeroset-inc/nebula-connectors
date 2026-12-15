@@ -293,3 +293,114 @@ fn reviewed_setup_response_limits_fit_the_discovery_input_budget() {
     }
     assert!(providers >= 13);
 }
+
+#[test]
+fn databricks_lists_catalogs_then_their_schemas_to_select() {
+    let planned = process("databricks", request("", "", "", None))
+        .unwrap()
+        .operation
+        .unwrap();
+    assert_eq!(planned.name, "setup.catalogs.list");
+    assert_eq!(planned.arguments, json!({"max_results":"100"}));
+    let catalogs = r#"{"catalogs":[{"name":"main"},{"name":"has space"}],"next_page_token":"c2"}"#;
+    let page = process("databricks", request("", "", "", Some(catalogs)))
+        .unwrap()
+        .page
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| (item.id.as_str(), item.has_children, item.selectable))
+            .collect::<Vec<_>>(),
+        [("main", true, false)]
+    );
+    let following = process("databricks", request("", "", &page.cursor, None))
+        .unwrap()
+        .operation
+        .unwrap();
+    assert_eq!(
+        following.arguments,
+        json!({"max_results":"100","page_token":"c2"})
+    );
+
+    let schemas = r#"{"schemas":[{"name":"sales","catalog_name":"main"},
+        {"name":"information_schema","catalog_name":"main"},{"name":"hr","catalog_name":"other"}]}"#;
+    let page = process("databricks", request("main", "", "", Some(schemas)))
+        .unwrap()
+        .page
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| (item.id.as_str(), item.parent_id.as_deref(), item.selectable))
+            .collect::<Vec<_>>(),
+        [("main.sales", Some("main"), true)]
+    );
+    assert!(page.cursor.is_empty());
+    assert_eq!(
+        process("databricks", request("a.b", "", "", None))
+            .unwrap()
+            .error,
+        Some(Error::InvalidCursor)
+    );
+}
+
+#[test]
+fn snowflake_continues_from_the_last_name_and_drops_a_repeat() {
+    let planned = process("snowflake", request("", "", "", None))
+        .unwrap()
+        .operation
+        .unwrap();
+    assert_eq!(planned.name, "setup.databases.list");
+    assert_eq!(planned.arguments, json!({"showLimit":"100"}));
+    let databases: Vec<Value> = (0..100)
+        .map(|i| json!({"name":format!("DB_{i:03}")}))
+        .collect();
+    let body = Value::Array(databases).to_string();
+    let page = process("snowflake", request("", "", "", Some(&body)))
+        .unwrap()
+        .page
+        .unwrap();
+    assert_eq!(page.items.len(), 100);
+    let following = process("snowflake", request("", "", &page.cursor, None))
+        .unwrap()
+        .operation
+        .unwrap();
+    assert_eq!(
+        following.arguments,
+        json!({"showLimit":"100","fromName":"DB_099"})
+    );
+    let last = r#"[{"name":"DB_099"},{"name":"DB_100"},{"name":"mixed_Case"}]"#;
+    let page = process("snowflake", request("", "", &page.cursor, Some(last)))
+        .unwrap()
+        .page
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| (item.id.as_str(), item.has_children))
+            .collect::<Vec<_>>(),
+        [("DB_100", true), ("mixed_Case", false)]
+    );
+    assert!(page.cursor.is_empty());
+
+    let schemas = r#"[{"name":"PUBLIC","database_name":"SALES"},
+        {"name":"INFORMATION_SCHEMA","database_name":"SALES"},{"name":"Raw","database_name":"SALES"}]"#;
+    let page = process("snowflake", request("SALES", "", "", Some(schemas)))
+        .unwrap()
+        .page
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| (item.id.as_str(), item.selectable))
+            .collect::<Vec<_>>(),
+        [("SALES.PUBLIC", true), ("SALES.Raw", false)]
+    );
+    assert_eq!(
+        process("snowflake", request("sales", "", "", None))
+            .unwrap()
+            .error,
+        Some(Error::InvalidCursor)
+    );
+}
