@@ -223,7 +223,11 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
             let Some(version) = delta_version(context, &arguments, &table_id).await? else {
                 return Ok(None);
             };
-            let revision = export.revision(&version);
+            let revision = export.revision(&format!("delta:{version}"));
+            // The statement reads the version the revision names, so a commit
+            // during the export cannot change what is stored under it.
+            let mut arguments = arguments;
+            arguments["version"] = version.into();
             let fetched = transfer_original(
                 context,
                 "tables.export",
@@ -282,7 +286,9 @@ fn table<'a>(
         "EXTERNAL" => ("External table", TABLE, true),
         "MANAGED_SHALLOW_CLONE" | "EXTERNAL_SHALLOW_CLONE" => ("Shallow clone", TABLE, true),
         "STREAMING_TABLE" => ("Streaming table", TABLE, true),
-        "MATERIALIZED_VIEW" => ("Materialized view", VIEW, true),
+        // A materialized view cannot be read at a version, so an export could
+        // not be pinned to the version its revision names.
+        "MATERIALIZED_VIEW" => ("Materialized view", VIEW, false),
         "VIEW" => ("View", VIEW, false),
         "METRIC_VIEW" => ("Metric view", VIEW, false),
         // A foreign table reads another database through federation, so an
@@ -334,9 +340,10 @@ fn table<'a>(
 }
 
 /// The table's Delta version, which every commit raises, so an export is
-/// read again exactly when the table's data changes. Unity Catalog reports it
-/// only for one table at a time, in its Delta metadata. A table without one
-/// is described instead of exported, and so is one this read cannot reach.
+/// read again exactly when the table's data changes, and reads that version.
+/// Unity Catalog reports it only for one table at a time, in its Delta
+/// metadata. A table without one is described instead of exported, and so is
+/// one this read cannot reach.
 async fn delta_version(
     context: &Context,
     arguments: &Value,
@@ -361,7 +368,7 @@ async fn delta_version(
         .filter(|version| {
             (1..=20).contains(&version.len()) && version.bytes().all(|byte| byte.is_ascii_digit())
         });
-    Ok(version.map(|version| format!("delta:{version}")))
+    Ok(version.map(str::to_owned))
 }
 
 #[cfg(test)]

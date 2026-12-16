@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     common::{Cursor, Response, Result, broker_read, observed_now, offset_timestamp_ms, request},
-    files::transfer_original,
+    files::{Fetched, transfer_original},
     warehouse::{self, Column, Exported, PAGE_SIZE, Table, Warehouse, plain_name},
 };
 
@@ -242,14 +242,24 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
                 return Ok(None);
             };
             let revision = export.revision(&altered);
-            let fetched = transfer_original(
+            let mut fetched = transfer_original(
                 context,
                 "tables.export",
-                arguments,
+                arguments.clone(),
                 export.file(&revision),
                 export.max_bytes,
             )
             .await?;
+            // Snowflake cannot read a table as of an alteration, so the export
+            // stands only if no alteration landed while it ran. Otherwise the
+            // table fails this run and is exported again under its new time.
+            if matches!(fetched, Fetched::Original(_)) {
+                fetched = match last_altered(context, &arguments).await? {
+                    Some(again) if again == altered => fetched,
+                    Some(_) => Fetched::Failed("revision_changed"),
+                    None => Fetched::Failed("fetch_failed"),
+                };
+            }
             Ok(Some(Exported { revision, fetched }))
         });
         events.extend(

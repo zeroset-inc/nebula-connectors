@@ -243,12 +243,17 @@
      "table": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     },
+     "version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,20}$"
      }
     },
     "required": [
      "catalog",
      "schema",
-     "table"
+     "table",
+     "version"
     ],
     "additionalProperties": false
    },
@@ -274,7 +279,7 @@
    ],
    "body_template": {
     "warehouse_id": "{config.warehouse_id}",
-    "statement": "SELECT * FROM `{catalog}`.`{schema}`.`{table}`",
+    "statement": "SELECT * FROM `{catalog}`.`{schema}`.`{table}` VERSION AS OF {version}",
     "disposition": "EXTERNAL_LINKS",
     "format": "CSV",
     "wait_timeout": "50s",

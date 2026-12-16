@@ -72,7 +72,8 @@ async fn databricks_describes_tables_while_the_engine_requires_a_table_import() 
     let server = start(
         vec![
             me(),
-            json!({"tables":[orders, table("2", "daily", "VIEW"), table("3", "ventes_été", "MANAGED")],
+            json!({"tables":[orders, table("2", "daily", "VIEW"), table("3", "ventes_été", "MANAGED"),
+                table("4", "summary", "MATERIALIZED_VIEW")],
                 "next_page_token":"p2"}),
             json!({"tables":[]}),
         ],
@@ -95,8 +96,9 @@ async fn databricks_describes_tables_while_the_engine_requires_a_table_import() 
             listing(Some("p2"))
         ]
     );
-    // A view stores no data, and a name that needs quoting cannot be bound by
-    // the broker, so the engine is asked only about the orders table.
+    // A view stores no data, a materialized view cannot be read at a version,
+    // and a name that needs quoting cannot be bound by the broker, so the
+    // engine is asked only about the orders table.
     let asked: Vec<Value> = server
         .eligibility_requests()
         .await
@@ -142,6 +144,10 @@ async fn databricks_describes_tables_while_the_engine_requires_a_table_import() 
             .as_str()
             .unwrap()
             .starts_with("# main.sales.daily\n\nView · DELTA")
+    );
+    assert_eq!(
+        of_object(&events, &object("4"))[1]["content"]["kind"],
+        "text"
     );
     let quoted = of_object(&events, &object("3"));
     assert_eq!(quoted[1]["content"]["kind"], "text");
@@ -201,7 +207,7 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
     assert_eq!(transfers[0]["operation"], "tables.export");
     assert_eq!(
         transfers[0]["arguments"],
-        json!({"catalog":"main","schema":"sales","table":"orders"})
+        json!({"catalog":"main","schema":"sales","table":"orders","version":"41"})
     );
     assert_eq!(transfers[0]["content_type"], "text/csv");
     assert_eq!(transfers[0]["object_id"], object("1"));
@@ -261,17 +267,22 @@ async fn an_export_is_read_again_only_when_its_delta_version_moves() {
 
 #[tokio::test]
 async fn databricks_without_a_warehouse_describes_every_table() {
+    // A comment of 1,200 bytes, over the batch's limit for a metadata string.
+    let mut orders = table("1", "orders", "MANAGED");
+    orders["comment"] = "表".repeat(400).into();
     let server = start(
-        vec![me(), json!({"tables":[table("1", "orders", "MANAGED")]})],
+        vec![me(), json!({"tables":[orders]})],
         json!({"workspace_host":HOST}),
     )
     .await;
     assert_eq!(server.run(&Databricks).await.unwrap().state, "sealed");
     assert!(server.eligibility_requests().await.is_empty());
     let events = server.events().await;
+    let orders = of_object(&events, &object("1"));
+    assert_eq!(orders[1]["content"]["kind"], "text");
     assert_eq!(
-        of_object(&events, &object("1"))[1]["content"]["kind"],
-        "text"
+        orders[1]["metadata"]["comment"].as_str().unwrap().len(),
+        1023
     );
 }
 

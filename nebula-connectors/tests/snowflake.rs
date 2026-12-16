@@ -145,32 +145,43 @@ async fn snowflake_describes_tables_page_by_page_while_the_engine_requires_a_tab
 }
 
 #[tokio::test]
-async fn snowflake_exports_a_table_under_its_last_alteration() {
+async fn snowflake_exports_a_table_only_if_no_alteration_lands_during_the_export() {
     let mut big = table("BIG", "NORMAL");
     big["bytes"] = (100u64 << 20).into();
+    let altered = |time: &str| json!({"code":"090001","data":[[time]]});
     let server = start(
         vec![
             me(),
-            json!([table("ORDERS", "NORMAL"), big]),
-            json!({"code":"090001","data":[["1792555200.123000000"]]}),
+            json!([table("ORDERS", "NORMAL"), big, table("MOVING", "NORMAL")]),
+            altered("1792555200.123000000"),
+            altered("1792555200.123000000"),
+            altered("1792555200.000000000"),
+            // An insert lands while the export runs.
+            altered("1792555260.000000000"),
         ],
         configured(),
     )
     .await;
 
     assert_eq!(server.run(&Snowflake).await.unwrap().state, "sealed");
-    let operations = server.operations().await;
-    assert_eq!(
-        operations[2],
+    let read = |table: &str| {
         (
             "tables.last_altered".to_owned(),
-            json!({"database":"SALES","schema":"PUBLIC","table":"ORDERS"})
+            json!({"database":"SALES","schema":"PUBLIC","table":table}),
         )
-    );
+    };
     // A table that stores more than an export may hold is described unread.
-    assert_eq!(operations.len(), 3);
+    assert_eq!(
+        server.operations().await[2..],
+        [
+            read("ORDERS"),
+            read("ORDERS"),
+            read("MOVING"),
+            read("MOVING")
+        ]
+    );
     let transfers = server.transfer_requests().await;
-    assert_eq!(transfers.len(), 1);
+    assert_eq!(transfers.len(), 2);
     assert_eq!(transfers[0]["operation"], "tables.export");
     assert_eq!(
         transfers[0]["arguments"],
@@ -184,6 +195,19 @@ async fn snowflake_exports_a_table_under_its_last_alteration() {
     assert_eq!(
         of_object(&events, &object("BIG"))[1]["content"]["kind"],
         "text"
+    );
+    let moving = of_object(&events, &object("MOVING"));
+    assert_eq!(
+        (
+            &moving[0]["outcome"],
+            &moving[0]["reason"],
+            &moving[1]["type"]
+        ),
+        (
+            &json!("failed"),
+            &json!("revision_changed"),
+            &json!("presence")
+        )
     );
 }
 

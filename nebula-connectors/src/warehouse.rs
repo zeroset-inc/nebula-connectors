@@ -32,6 +32,8 @@ pub(crate) const MAX_EXPORT_BYTES: u64 = 64 << 20;
 /// `MAX_CELL_CHARS`.
 const MAX_COMMENT_CHARS: usize = 8192;
 const MAX_CELL_CHARS: usize = 1024;
+/// The most UTF-8 bytes a searchable metadata string may hold.
+const MAX_METADATA_BYTES: usize = 1024;
 /// Room kept for the line that counts the columns left out.
 const OMITTED_LINE_BYTES: usize = 64;
 
@@ -329,10 +331,19 @@ where
         .collect()
 }
 
+/// The longest prefix of `text` within `max_bytes`, cut between characters.
+fn within(text: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Searchable metadata for either representation. The table's own comment is
 /// kept here too, so an exported table does not lose it.
 fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, path: &str) -> Value {
-    let bounded = |text: &str| text.chars().take(1024).collect::<String>();
+    let bounded = |text: &str| within(text, MAX_METADATA_BYTES).to_owned();
     let mut metadata = json!({"provider":warehouse.provider,"item_id":table.object_id,
         "title":bounded(path),"table":bounded(&table.name),"container_id":table.container,
         "kind":bounded(&table.kind),"columns":table.columns.len()});
@@ -433,6 +444,25 @@ mod tests {
             "\n{} more columns are not listed.\n",
             5000 - listed
         )));
+    }
+
+    #[test]
+    fn metadata_strings_are_cut_by_bytes_between_characters() {
+        let comment = "表".repeat(400);
+        let mut wide = table(1, "");
+        wide.comment = Some(comment.clone());
+        wide.owner = Some("é".repeat(1024));
+        let warehouse = Warehouse {
+            provider: "databricks",
+            description: "databricks-table-v1",
+            export: "databricks-table-csv-v1",
+        };
+        let metadata = change_metadata(&warehouse, &wide, "main.sales.orders");
+        let comment_kept = metadata["comment"].as_str().unwrap();
+        assert_eq!(comment_kept.len(), 1023, "341 three-byte characters");
+        assert!(comment.starts_with(comment_kept));
+        assert_eq!(metadata["owner"].as_str().unwrap().len(), 1024);
+        assert_eq!(within("abc", 1024), "abc");
     }
 
     #[test]
