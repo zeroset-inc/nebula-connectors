@@ -10,7 +10,10 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read, observed_now, request},
+    common::{
+        Cursor, MAX_METADATA_STRING_BYTES, Response, Result, broker_read, observed_now, request,
+        within,
+    },
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
@@ -218,12 +221,11 @@ async fn message_events(
                 .as_str()
                 .filter(|link| link.starts_with("https://") && link.len() <= 8192)
                 .map(str::to_owned);
-            subject = message["subject"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+            subject = within(
+                message["subject"].as_str().unwrap_or_default(),
+                MAX_METADATA_STRING_BYTES,
+            )
+            .to_owned();
             let body = message["body"]["content"].as_str().unwrap_or_default();
             let recipients = message["toRecipients"]
                 .as_array()

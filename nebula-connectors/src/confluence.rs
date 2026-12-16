@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 use crate::{
     atlassian::{check_account, next_cursor, split, validate_context},
-    common::{Cursor, Response, Result, broker_read, observed_now, request, timestamp_ms},
+    common::{
+        Cursor, MAX_METADATA_STRING_BYTES, Response, Result, broker_read, observed_now, request,
+        timestamp_ms, within,
+    },
 };
 
 /// Pages per listing. Each costs two events and up to `MAX_TEXT_BYTES`, so
@@ -202,12 +205,11 @@ async fn page_events(
             version = found["version"]["number"]
                 .as_u64()
                 .ok_or(ConnectorError::Response)?;
-            title = found["title"]
-                .as_str()
-                .unwrap_or("Untitled")
-                .chars()
-                .take(1024)
-                .collect();
+            title = within(
+                found["title"].as_str().unwrap_or("Untitled"),
+                MAX_METADATA_STRING_BYTES,
+            )
+            .to_owned();
             metadata["created_at_ms"] = timestamp_ms(
                 found["createdAt"]
                     .as_str()

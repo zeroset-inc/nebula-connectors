@@ -67,6 +67,38 @@ async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
 }
 
 #[tokio::test]
+async fn github_cuts_a_long_title_to_the_metadata_byte_limit_between_characters() {
+    // 400 characters of three bytes each: 1,200 bytes, over the 1,024 a
+    // metadata string may hold, though under 1,024 characters.
+    let title = "語".repeat(400);
+    let server = Server::start_as(
+        "github",
+        "583231",
+        vec![
+            json!({"id":583231,"login":"ada"}),
+            json!([issue(9010, 10, &title)]),
+        ],
+        json!({"containers":["acme/web"]}),
+    )
+    .await;
+
+    assert_eq!(server.run(&GitHub).await.unwrap().state, "sealed");
+    let events = server.events().await;
+    let upsert = of_object(&events, "9010")[1];
+    assert_eq!(upsert["type"], "upsert");
+    let stored = upsert["metadata"]["title"].as_str().unwrap();
+    assert!(stored.len() <= 1024, "{} bytes", stored.len());
+    assert_eq!(stored, "語".repeat(341));
+    // The text keeps the whole title.
+    assert!(
+        upsert["content"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("# #10 {title}\n"))
+    );
+}
+
+#[tokio::test]
 async fn github_refuses_a_token_for_another_user() {
     let server = Server::start_as(
         "github",
