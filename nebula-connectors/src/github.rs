@@ -9,7 +9,10 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Cursor, Response, Result, observed_now, request, timestamp_ms};
+use crate::common::{
+    Cursor, MAX_METADATA_STRING_BYTES, Response, Result, observed_now, request, timestamp_ms,
+    within,
+};
 
 /// Issues per page. Each costs two events and up to `MAX_TEXT_BYTES`, so
 /// four keep a page within the runner's 1 MiB batch.
@@ -364,12 +367,10 @@ async fn issue_events(
         let mut change = json!({"type":kind,"change_id":stable_id("github-change-v1", &[observation_id.as_bytes(),kind.as_bytes()]),
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let (Some(text), "fetched") = (text, outcome) {
-            let title: String = issue["title"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+            let title = within(
+                issue["title"].as_str().unwrap_or_default(),
+                MAX_METADATA_STRING_BYTES,
+            );
             change["permissions"] = json!({"state":"unavailable"});
             change["metadata"] = json!({"provider":"github","repository":container,"number":number,
                 "pull_request":pull,"title":title});

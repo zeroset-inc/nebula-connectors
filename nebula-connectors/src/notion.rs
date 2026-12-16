@@ -9,7 +9,10 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Response, Result, broker_read, observed_now, request, timestamp_ms};
+use crate::common::{
+    MAX_METADATA_STRING_BYTES, Response, Result, broker_read, observed_now, request, timestamp_ms,
+    within,
+};
 
 /// A page's text is skipped beyond this size rather than cut short.
 const MAX_TEXT_BYTES: usize = 192 << 10;
@@ -143,7 +146,7 @@ fn plain(rich_text: &Value) -> String {
 }
 
 fn title(page: &Value) -> String {
-    page["properties"]
+    let title = page["properties"]
         .as_object()
         .and_then(|properties| {
             properties
@@ -152,10 +155,8 @@ fn title(page: &Value) -> String {
         })
         .map(|property| plain(&property["title"]))
         .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "Untitled".into())
-        .chars()
-        .take(1024)
-        .collect()
+        .unwrap_or_else(|| "Untitled".into());
+    within(&title, MAX_METADATA_STRING_BYTES).to_owned()
 }
 
 /// One block as a Markdown line, or None for blocks without text.

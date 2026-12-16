@@ -369,6 +369,19 @@ fn digits_value(text: &str) -> Result<i64> {
     text.parse().map_err(|_| ConnectorError::Response)
 }
 
+/// The most UTF-8 bytes a string in an upsert's metadata may hold; the SDK's
+/// batch validation refuses a longer one, and with it the whole batch.
+pub(crate) const MAX_METADATA_STRING_BYTES: usize = 1024;
+
+/// The longest prefix of `text` within `max_bytes`, cut between characters.
+pub(crate) fn within(text: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// Decodes a URL query component's percent escapes.
 pub(crate) fn percent_decode(text: &str) -> Result<String> {
     let bytes = text.as_bytes();
@@ -499,5 +512,18 @@ mod tests {
         ] {
             assert!(offset_timestamp_ms(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn text_is_cut_to_a_byte_limit_between_characters() {
+        assert_eq!(within("abc", 1024), "abc");
+        assert_eq!(within("abc", 2), "ab");
+        assert_eq!(within("", 0), "");
+        // Three bytes each: 1,024 bytes end inside the 342nd character.
+        let title = "語".repeat(400);
+        assert_eq!(within(&title, MAX_METADATA_STRING_BYTES), "語".repeat(341));
+        assert_eq!(within("é", 1), "");
+        assert_eq!(within("a😀b", 4), "a");
+        assert_eq!(within("a😀b", 5), "a😀");
     }
 }

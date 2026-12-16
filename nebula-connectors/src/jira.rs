@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use crate::{
     atlassian::{check_account, document_text, split, validate_context},
-    common::{Cursor, Response, Result, observed_now, offset_timestamp_ms, request},
+    common::{
+        Cursor, MAX_METADATA_STRING_BYTES, Response, Result, observed_now, offset_timestamp_ms,
+        request, within,
+    },
 };
 
 /// Issues per search. Each costs two events and up to `MAX_TEXT_BYTES`, so
@@ -276,12 +279,10 @@ fn issue_events(
         let mut change = json!({"type":kind,"change_id":stable_id("jira-change-v1", &[observation_id.as_bytes(),kind.as_bytes()]),
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if outcome == "fetched" {
-            let summary: String = fields["summary"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+            let summary = within(
+                fields["summary"].as_str().unwrap_or_default(),
+                MAX_METADATA_STRING_BYTES,
+            );
             change["permissions"] = json!({"state":"unavailable"});
             change["metadata"] = json!({"provider":"jira","issue_id":id,"issue_key":key,"project":project,"title":summary});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/plain",
