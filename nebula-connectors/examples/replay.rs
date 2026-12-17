@@ -116,7 +116,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         [_, flag, path] if flag == "--incremental" => Some(fs::read(path)?),
         _ => return Err("usage: replay SCENARIO.json [--incremental RESULT.json]".into()),
     };
-    let previous = previous.as_deref().map(serde_json::from_slice).transpose()?;
+    let previous = previous
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()?;
     let scenario = serde_json::from_slice(&fs::read(&args[0])?)?;
     let result = replay(scenario, previous).await?;
     println!("{result}");
