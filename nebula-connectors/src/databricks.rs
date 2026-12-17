@@ -44,7 +44,7 @@ pub struct Databricks;
 /// A Unity Catalog object name: at most 255 characters, without a period,
 /// space, slash or control character.
 fn object_name(value: &str) -> bool {
-    (1..=255).contains(&value.len())
+    (1..=255).contains(&value.chars().count())
         && !value
             .chars()
             .any(|character| matches!(character, '.' | ' ' | '/') || character.is_control())

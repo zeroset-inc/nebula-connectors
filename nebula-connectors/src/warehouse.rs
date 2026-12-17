@@ -1,11 +1,12 @@
 //! Table descriptions and exports shared by the warehouse adapters.
 //!
-//! A warehouse adapter syncs each table of a selected schema as one item. The
-//! engine's eligibility for a CSV named after the table decides what the item
-//! becomes: a table the engine imports is exported as a CSV original, and any
-//! other table is described as Markdown, with its columns, types and comments.
-//! A table the export cannot reach, such as one larger than the export limit,
-//! is described too, so a selected table never drops out of the inventory.
+//! A warehouse adapter syncs each table of a selected schema as up to two
+//! items. Every table is described as a Markdown document, with its columns,
+//! types and comments. A table that stores data is also exported as a CSV
+//! original, under its own object ID, which the engine builds into a table.
+//! The engine keeps a source a document or a table for good, so the two never
+//! share an object: an export that cannot be read leaves its own item skipped
+//! or failed, and the description stands either way.
 
 use std::future::Future;
 
@@ -20,8 +21,9 @@ use serde_json::{Value, json};
 
 use crate::{common::Result, files::Fetched};
 
-/// Tables per page. Each costs two events and up to `MAX_TEXT_BYTES` of
-/// description, so four keep a page within the runner's 1 MiB batch.
+/// Tables per page. Each costs up to four events, its description's and its
+/// export's, and up to `MAX_TEXT_BYTES` of description, so four keep a page
+/// within the runner's 98 events and 1 MiB batch.
 pub(crate) const PAGE_SIZE: usize = 4;
 /// The longest description. Columns past it are counted, not listed.
 pub(crate) const MAX_TEXT_BYTES: usize = 96 << 10;
@@ -71,13 +73,13 @@ pub(crate) struct Table<'a> {
     pub(crate) columns: Vec<Column>,
     pub(crate) row_count: Option<u64>,
     /// Bytes the warehouse stores for the table. An export is at least this
-    /// large, so a larger table is described without exporting it.
+    /// large, so a larger table is not exported.
     pub(crate) stored_bytes: Option<u64>,
     pub(crate) created_at_ms: Option<i64>,
     /// When the table last changed, where the listing says.
     pub(crate) modified_at_ms: Option<i64>,
     /// Whether the table stores data an export can read. A view, a foreign
-    /// table or a table whose name needs quoting is only described.
+    /// table or a table whose name needs quoting has no export item.
     pub(crate) exportable: bool,
     pub(crate) url: Option<String>,
 }
@@ -194,10 +196,15 @@ fn cell(value: &str) -> String {
         .collect()
 }
 
-/// The metadata scope filters match a table by.
+/// The metadata scope filters match a table's description by.
 fn metadata(table: &Table<'_>) -> Result<ItemMetadata> {
-    let mut metadata = json!({"container_id":table.container,"path":table.full_name(),
-        "content_type":table.content_type});
+    item_metadata(table, table.content_type, &table.full_name())
+}
+
+/// The metadata scope filters match one of a table's items by.
+fn item_metadata(table: &Table<'_>, content_type: &str, path: &str) -> Result<ItemMetadata> {
+    let mut metadata = json!({"container_id":table.container,"path":path,
+        "content_type":content_type});
     if let Some(created) = table.created_at_ms {
         metadata["created_at_ms"] = created.into();
     }
@@ -213,10 +220,12 @@ pub(crate) fn selected(context: &Context, table: &Table<'_>) -> Result<bool> {
     Ok(context.scope.select(&metadata(table)?) == Selection::Selected)
 }
 
-/// The table's observation and, when it is selected, its change. `export`
-/// runs only for a selected, exportable table whose CSV the engine accepts.
-/// It reads the table's data tag, transfers the CSV under that revision and
-/// answers what the transfer did, or `None` for a table without a tag.
+/// The table's items: its description, and its export when the table is
+/// exportable and the adapter can export. Each item is observed and, when
+/// selected, changed. `export` runs only for a selected export the engine
+/// accepts: it reads the table's data tag, transfers the CSV under that
+/// revision and answers what the transfer did, or `None` for a table without
+/// a tag.
 pub(crate) async fn table_events<F>(
     context: &Context,
     warehouse: &Warehouse,
@@ -227,47 +236,140 @@ pub(crate) async fn table_events<F>(
 where
     F: Future<Output = Result<Option<Exported>>>,
 {
-    let path = table.full_name();
-    let metadata = metadata(table)?;
-    let selection = context.scope.select(&metadata);
     let description = describe(table);
     let described = stable_id(
         warehouse.description,
         &[table.object_id.as_bytes(), description.as_bytes()],
     );
+    let metadata = metadata(table)?;
+    let selection = context.scope.select(&metadata);
+    let fetched = match selection {
+        Selection::Selected => Fetched::Text(description),
+        _ => Fetched::Skipped(selection.reason()),
+    };
+    let mut events = item_events(
+        context,
+        warehouse,
+        table,
+        Item {
+            object_id: &table.object_id,
+            path: &table.full_name(),
+            revision: &described,
+            metadata,
+            selection,
+            fetched,
+        },
+        observed_at_ms,
+    )?;
+    let (true, Some(export)) = (table.exportable, export) else {
+        return Ok(events);
+    };
     let filename = table.filename();
-    // An export is tried only for a selected table the engine would import.
-    let mut exported = None;
-    if let (Selection::Selected, true, Some(export)) = (selection, table.exportable, export) {
+    let metadata = item_metadata(table, "text/csv", &filename)?;
+    let selection = context.scope.select(&metadata);
+    let request = Export {
+        object_id: format!("{}/csv", table.object_id),
+        filename,
+        max_bytes: MAX_EXPORT_BYTES,
+        representation: warehouse.export,
+    };
+    // The revision of an export that read no data tag.
+    let untagged = request.revision("");
+    let (revision, fetched) = if selection == Selection::Selected {
         let eligibility = context
             .service
-            .source_eligibility(&context.run, &filename, "text/csv", table.stored_bytes)
+            .source_eligibility(
+                &context.run,
+                &request.filename,
+                "text/csv",
+                table.stored_bytes,
+            )
             .await?;
         let max_bytes = eligibility.max_bytes.min(MAX_EXPORT_BYTES);
-        if eligibility.reason.is_none() && table.stored_bytes.is_none_or(|size| size <= max_bytes) {
-            let request = Export {
-                object_id: table.object_id.clone(),
-                filename: filename.clone(),
-                max_bytes,
-                representation: warehouse.export,
-            };
-            match export(request).await? {
-                // A table without a data tag, a service or broker that cannot
-                // export, or an export over the limit leaves it described.
-                None
-                | Some(Exported {
-                    fetched: Fetched::Skipped("unsupported" | "too_large"),
-                    ..
-                }) => {}
-                Some(Exported { revision, fetched }) => exported = Some((fetched, revision)),
+        match eligibility.reason {
+            Some(reason) => (untagged, Fetched::Skipped(reason.as_str())),
+            None if table.stored_bytes.is_some_and(|size| size > max_bytes) => {
+                (untagged, Fetched::Skipped("too_large"))
+            }
+            None => {
+                let object_id = request.object_id.clone();
+                let exported = export(Export {
+                    max_bytes,
+                    ..request
+                })
+                .await?;
+                match exported {
+                    Some(Exported { revision, fetched }) => {
+                        events.extend(item_events(
+                            context,
+                            warehouse,
+                            table,
+                            Item {
+                                object_id: &object_id,
+                                path: &table.filename(),
+                                revision: &revision,
+                                metadata,
+                                selection,
+                                fetched,
+                            },
+                            observed_at_ms,
+                        )?);
+                        return Ok(events);
+                    }
+                    None => (untagged, Fetched::Skipped("unsupported")),
+                }
             }
         }
-    }
-    let revision = exported
-        .as_ref()
-        .map_or(&described, |(_, revision)| revision);
+    } else {
+        (untagged, Fetched::Skipped(selection.reason()))
+    };
+    events.extend(item_events(
+        context,
+        warehouse,
+        table,
+        Item {
+            object_id: &format!("{}/csv", table.object_id),
+            path: &table.filename(),
+            revision: &revision,
+            metadata,
+            selection,
+            fetched,
+        },
+        observed_at_ms,
+    )?);
+    Ok(events)
+}
+
+/// One of a table's items, as an adapter read it.
+struct Item<'a> {
+    object_id: &'a str,
+    /// The path the item's searchable title names.
+    path: &'a str,
+    revision: &'a str,
+    metadata: ItemMetadata,
+    selection: Selection,
+    fetched: Fetched,
+}
+
+/// An item's observation and, when it is selected, its change: an upsert of
+/// what was read, or a presence for an item skipped or failed.
+fn item_events(
+    context: &Context,
+    warehouse: &Warehouse,
+    table: &Table<'_>,
+    item: Item<'_>,
+    observed_at_ms: i64,
+) -> Result<Vec<ConnectorEvent>> {
+    let Item {
+        object_id,
+        path,
+        revision,
+        metadata,
+        selection,
+        fetched,
+    } = item;
     let mut source =
-        json!({"authority":context.authority,"object_id":table.object_id,"revision":revision});
+        json!({"authority":context.authority,"object_id":object_id,"revision":revision});
     if let Some(link) = table
         .url
         .as_deref()
@@ -283,23 +385,23 @@ where
             &context.run.fence.to_be_bytes(),
             &context.run.next_sequence.to_be_bytes(),
             context.authority.as_bytes(),
-            table.object_id.as_bytes(),
+            object_id.as_bytes(),
             revision.as_bytes(),
         ],
     );
-    let (outcome, reason) = match (selection, &exported) {
+    let (outcome, reason) = match (selection, &fetched) {
         (Selection::Excluded, _) => ("skipped", selection.reason()),
         (Selection::MissingMetadata, _) => ("failed", selection.reason()),
-        (_, Some((Fetched::Skipped(reason), _))) => ("skipped", *reason),
-        (_, Some((Fetched::Failed(reason), _))) => ("failed", *reason),
-        _ => ("fetched", "in_scope"),
+        (_, Fetched::Skipped(reason)) => ("skipped", *reason),
+        (_, Fetched::Failed(reason)) => ("failed", *reason),
+        (_, Fetched::Text(_) | Fetched::Original(_)) => ("fetched", "in_scope"),
     };
     let mut events = vec![
         json!({"type":"item_observed","observation_id":observation_id,
         "scan_id":context.run.scan_id,"source":source,"observed_at_ms":observed_at_ms,
         "metadata":metadata,"selection":selection.selection(),"outcome":outcome,"reason":reason}),
     ];
-    if let Some((Fetched::Original(transfer), _)) = &exported {
+    if let Fetched::Original(transfer) = &fetched {
         events[0]["sha256"] = transfer.sha256.as_str().into();
     }
     if selection == Selection::Selected {
@@ -310,18 +412,22 @@ where
         };
         let mut change = json!({"type":kind,"change_id":stable_id(&format!("{}-change-v1", warehouse.provider), &[observation_id.as_bytes(),kind.as_bytes()]),
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
-        if outcome == "fetched" {
+        let content = match fetched {
+            Fetched::Text(text) => Some(
+                json!({"kind":"text","text":text,"media_type":"text/markdown",
+                "representation_version":warehouse.description}),
+            ),
+            Fetched::Original(transfer) => Some(
+                json!({"kind":"file","upload_id":transfer.upload_id,"sha256":transfer.sha256,
+                "byte_length":transfer.byte_length,"filename":table.filename(),
+                "media_type":"text/csv","representation":"original"}),
+            ),
+            _ => None,
+        };
+        if let Some(content) = content {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] = change_metadata(warehouse, table, &path);
-            change["content"] = match exported {
-                Some((Fetched::Original(transfer), _)) => {
-                    json!({"kind":"file","upload_id":transfer.upload_id,"sha256":transfer.sha256,
-                    "byte_length":transfer.byte_length,"filename":filename,"media_type":"text/csv",
-                    "representation":"original"})
-                }
-                _ => json!({"kind":"text","text":description,"media_type":"text/markdown",
-                    "representation_version":warehouse.description}),
-            };
+            change["metadata"] = change_metadata(warehouse, table, object_id, path);
+            change["content"] = content;
         }
         events.push(change);
     }
@@ -340,11 +446,11 @@ fn within(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// Searchable metadata for either representation. The table's own comment is
-/// kept here too, so an exported table does not lose it.
-fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, path: &str) -> Value {
+/// Searchable metadata for either item. The table's own comment is kept here
+/// too, so its export carries it.
+fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, item_id: &str, path: &str) -> Value {
     let bounded = |text: &str| within(text, MAX_METADATA_BYTES).to_owned();
-    let mut metadata = json!({"provider":warehouse.provider,"item_id":table.object_id,
+    let mut metadata = json!({"provider":warehouse.provider,"item_id":item_id,
         "title":bounded(path),"table":bounded(&table.name),"container_id":table.container,
         "kind":bounded(&table.kind),"columns":table.columns.len()});
     if let Some(owner) = &table.owner {
@@ -457,7 +563,7 @@ mod tests {
             description: "databricks-table-v1",
             export: "databricks-table-csv-v1",
         };
-        let metadata = change_metadata(&warehouse, &wide, "main.sales.orders");
+        let metadata = change_metadata(&warehouse, &wide, "t1", "main.sales.orders");
         let comment_kept = metadata["comment"].as_str().unwrap();
         assert_eq!(comment_kept.len(), 1023, "341 three-byte characters");
         assert!(comment.starts_with(comment_kept));

@@ -26,6 +26,22 @@ fn object(name: &str) -> String {
     format!("SALES.PUBLIC.{name}")
 }
 
+/// The object a table's CSV export is synced as, apart from its description.
+fn csv(name: &str) -> String {
+    format!("{}/csv", object(name))
+}
+
+/// An item's observation outcome and reason, and its change's type.
+fn outcome(events: &[Value], object: &str) -> (Value, Value, Value) {
+    let item = of_object(events, object);
+    assert_eq!(item.len(), 2, "{object}");
+    (
+        item[0]["outcome"].clone(),
+        item[0]["reason"].clone(),
+        item[1]["type"].clone(),
+    )
+}
+
 async fn start(replies: Vec<Value>, config: Value) -> Server {
     let server = Server::start_as(
         "snowflake",
@@ -60,7 +76,7 @@ fn refuse(server: &Server, names: &[&str]) -> impl Future<Output = ()> {
 }
 
 #[tokio::test]
-async fn snowflake_describes_tables_page_by_page_while_the_engine_requires_a_table_import() {
+async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
     let mut orders = table("ORDERS", "NORMAL");
     orders["comment"] = "Orders.".into();
     let mut events = table("EVENTS", "NORMAL");
@@ -71,8 +87,9 @@ async fn snowflake_describes_tables_page_by_page_while_the_engine_requires_a_tab
             json!([orders, events, table("LOGS", "EXTERNAL"), table("Raw Data", "NORMAL"),
                 table("REFUNDS", "NORMAL")]),
             json!({"name":"EVENTS","columns":[{"name":"AT","datatype":"TIMESTAMP_NTZ(9)","nullable":true}]}),
-            // Listing from a name repeats that name's table.
-            json!([table("REFUNDS", "NORMAL"), table("ZETA", "NORMAL")]),
+            // The first listing held five new tables; the fifth is read here,
+            // after a repeat of the fourth, the name this listing starts from.
+            json!([table("Raw Data", "NORMAL"), table("REFUNDS", "NORMAL"), table("ZETA", "NORMAL")]),
         ],
         configured(),
     )
@@ -96,12 +113,23 @@ async fn snowflake_describes_tables_page_by_page_while_the_engine_requires_a_tab
                 "tables.get".to_owned(),
                 json!({"database":"SALES","schema":"PUBLIC","table":"\"EVENTS\""})
             ),
-            list(Some("REFUNDS")),
+            list(Some("Raw Data")),
         ]
     );
     assert!(server.transfer_requests().await.is_empty());
     let events = server.events().await;
-    assert_eq!(of_object(&events, &object("REFUNDS")).len(), 2);
+    for name in ["ORDERS", "EVENTS", "LOGS", "Raw Data", "REFUNDS", "ZETA"] {
+        assert_eq!(of_object(&events, &object(name)).len(), 2, "{name}");
+    }
+    // The first page reads four tables: four descriptions, the export items of
+    // the two that have them, then its checkpoint.
+    assert_eq!(
+        server.batches().await[0]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4 * 2 + 2 * 2 + 1
+    );
     let orders = of_object(&events, &object("ORDERS"));
     assert_eq!(
         orders[0]["metadata"],
@@ -188,25 +216,27 @@ async fn snowflake_exports_a_table_only_if_no_alteration_lands_during_the_export
         json!({"database":"SALES","schema":"PUBLIC","table":"ORDERS"})
     );
     let events = server.events().await;
-    let orders = of_object(&events, &object("ORDERS"));
+    let orders = of_object(&events, &csv("ORDERS"));
     assert_eq!(orders[1]["content"]["kind"], "file");
     assert_eq!(orders[1]["content"]["filename"], "SALES.PUBLIC.ORDERS.csv");
     assert_eq!(orders[1]["source"]["revision"], transfers[0]["revision"]);
+    for name in ["ORDERS", "BIG", "MOVING"] {
+        assert_eq!(
+            of_object(&events, &object(name))[1]["content"]["kind"],
+            "text",
+            "{name}"
+        );
+    }
     assert_eq!(
-        of_object(&events, &object("BIG"))[1]["content"]["kind"],
-        "text"
+        outcome(&events, &csv("BIG")),
+        (json!("skipped"), json!("too_large"), json!("presence"))
     );
-    let moving = of_object(&events, &object("MOVING"));
     assert_eq!(
+        outcome(&events, &csv("MOVING")),
         (
-            &moving[0]["outcome"],
-            &moving[0]["reason"],
-            &moving[1]["type"]
-        ),
-        (
-            &json!("failed"),
-            &json!("revision_changed"),
-            &json!("presence")
+            json!("failed"),
+            json!("revision_changed"),
+            json!("presence")
         )
     );
 }

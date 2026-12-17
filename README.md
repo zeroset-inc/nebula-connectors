@@ -321,7 +321,7 @@ restores any it missed. The shared file helpers in `files.rs` also serve the
 OneDrive and SharePoint ports.
 
 The Databricks and Snowflake ports read the tables of each selected schema,
-one item per table, four tables a page. Databricks reads Unity Catalog: a
+four tables a page. Databricks reads Unity Catalog: a
 container names `catalog.schema`, and the authority is the user's numeric SCIM
 ID. A Snowflake container names `DATABASE.SCHEMA`, and the authority is
 `ACCOUNT/USER`, as `CURRENT_ACCOUNT()` and `CURRENT_USER()` report them.
@@ -336,27 +336,41 @@ uppercase unquoted identifier without `$`. The pickers list catalogs or
 databases, then their schemas, leaving out `information_schema`; Snowflake's
 continue from the last name a listing returned and drop a repeat of it.
 
-For a selected table that stores data, and whose name needs no quoting, the
-port asks `source-eligibility` about a CSV named `<schema>.<table>.csv`. A
-table the engine imports is exported as a CSV original through `tables.export`,
-under a revision that follows its data. On Databricks that is the Delta version
-in Unity Catalog's Delta metadata, and the export reads that version (`VERSION
-AS OF`), so a commit during the export cannot change what the revision names.
-On Snowflake it is `LAST_ALTERED`, which every insert, update and delete moves.
-Snowflake cannot read a table as of it, so the port reads it again after the
-export: a table altered meanwhile fails alone with `revision_changed`, and the
-next run exports it again. Every other table is described as Markdown, up to 96
-KiB, as `databricks-table-v1` or `snowflake-table-v1`: its kind, owner and
-comment, then one row per column with its type and comment, counting the
-columns that do not fit. That covers views; materialized views, which cannot be
-read at a version; foreign, external and event tables; a table without a
-version; one the engine refuses (`table_import_required`, `too_large`); an
-export over 64 MiB; and a service or broker that cannot export. An export the
-provider refuses fails only its table. Without a configured warehouse the
-engine is never asked. While the engine answers `table_import_required` for CSV
-files every table is described; once it imports them, the same runner exports
-them. Snowflake listings have no modification time, so that port cannot filter
-by `modified_at`.
+Every table is described as Markdown, up to 96 KiB, as `databricks-table-v1` or
+`snowflake-table-v1`: its kind, owner and comment, then one row per column with
+its type and comment, counting the columns that do not fit. A table that stores
+data, whose name needs no quoting, is also exported, when the connection names
+a warehouse: its CSV, `<schema>.<table>.csv`, is a separate item whose object
+ID is the description's followed by `/csv`, and the engine builds it into a
+table with SQL, summaries, entities and facts. The engine keeps a source a
+document or a table until it is withdrawn and refuses a revision that would
+change it (`kind_changed`), so the two items never share an object. Views,
+materialized views, which cannot be read at a version, and foreign, external
+and event tables are only described.
+
+The export item asks `source-eligibility` about its CSV, then exports it
+through `tables.export` under a revision that follows the table's data. On
+Databricks that is the Delta version in Unity Catalog's Delta metadata, and the
+export reads that version (`VERSION AS OF`), so a commit during the export
+cannot change what the revision names. On Snowflake it is `LAST_ALTERED`, which
+every insert, update and delete moves. Snowflake cannot read a table as of it,
+so the port reads it again after the export: a table altered meanwhile fails
+alone with `revision_changed`, and the next run exports it again. An export the
+engine refuses, one over 64 MiB, a table without a version and a service or
+broker that cannot export leave the export item skipped with presence; one the
+provider refuses fails alone. The description stands either way. Snowflake
+listings have no modification time, so that port cannot filter by
+`modified_at`.
+
+Some engine limits bound what an export can be. A connector file is at most 64
+MiB, the most the broker holds, though eligibility answers 4 GiB for a table. A
+collection holds at most 256 tables, so a collection's exported tables should
+stay well under that; each table's two items also take two of the tenant's
+connector bindings. A table of about 40 filled columns or more and 2,048 rows
+or more gets no facts, though it still builds and answers SQL. Every new
+revision rebuilds the table and reruns its facts, and nothing is served while
+it builds, so a table loaded hourly is rebuilt at every run that sees a new
+version.
 
 `databricks-v1.json` and `snowflake-v1.json` are proposals that the broker
 cannot load yet. They need:

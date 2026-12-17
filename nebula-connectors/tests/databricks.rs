@@ -16,6 +16,27 @@ fn object(id: &str) -> String {
     format!("00000000-0000-0000-0000-{id:0>12}")
 }
 
+/// The object a table's CSV export is synced as, apart from its description.
+fn csv(id: &str) -> String {
+    format!("{}/csv", object(id))
+}
+
+/// An item's observation outcome and reason, and its change's type.
+fn outcome(events: &[Value], object: &str) -> (String, String, String) {
+    let item = of_object(events, object);
+    assert_eq!(item.len(), 2, "{object}");
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    (
+        text(&item[0]["outcome"]),
+        text(&item[0]["reason"]),
+        text(&item[1]["type"]),
+    )
+}
+
+fn expect(outcome: &str, reason: &str, change: &str) -> (String, String, String) {
+    (outcome.into(), reason.into(), change.into())
+}
+
 /// A Unity Catalog `TableInfo` as the table listing returns it.
 fn table(id: &str, name: &str, table_type: &str) -> Value {
     json!({"name":name,"catalog_name":"main","schema_name":"sales",
@@ -66,7 +87,7 @@ fn read(table: &str) -> (String, Value) {
 }
 
 #[tokio::test]
-async fn databricks_describes_tables_while_the_engine_requires_a_table_import() {
+async fn databricks_describes_every_table_and_exports_only_what_the_engine_accepts() {
     let mut orders = table("1", "orders", "MANAGED");
     orders["comment"] = "One row per order.".into();
     let server = start(
@@ -75,7 +96,8 @@ async fn databricks_describes_tables_while_the_engine_requires_a_table_import() 
             json!({"tables":[orders, table("2", "daily", "VIEW"), table("3", "ventes_été", "MANAGED"),
                 table("4", "summary", "MATERIALIZED_VIEW")],
                 "next_page_token":"p2"}),
-            json!({"tables":[]}),
+            // A name of 100 characters and 300 bytes, within the 255-character limit.
+            json!({"tables":[table("5", &"表".repeat(100), "MANAGED")]}),
         ],
         configured(),
     )
@@ -152,6 +174,21 @@ async fn databricks_describes_tables_while_the_engine_requires_a_table_import() 
     let quoted = of_object(&events, &object("3"));
     assert_eq!(quoted[1]["content"]["kind"], "text");
     assert!(quoted[1]["source"].get("url").is_none());
+    assert_eq!(of_object(&events, &object("5"))[1]["type"], "upsert");
+    // The engine refused the orders export, so its own item is skipped, and
+    // nothing but the orders table has an export item.
+    assert_eq!(
+        outcome(&events, &csv("1")),
+        expect("skipped", "table_import_required", "presence")
+    );
+    assert_eq!(
+        of_object(&events, &csv("1"))[0]["metadata"],
+        json!({"container_id":"main.sales","path":"main.sales.orders.csv","content_type":"text/csv",
+            "created_at_ms":1_790_000_000_000u64,"modified_at_ms":1_792_555_200_000u64})
+    );
+    for other in ["2", "3", "4", "5"] {
+        assert!(of_object(&events, &csv(other)).is_empty(), "{other}");
+    }
 }
 
 #[tokio::test]
@@ -210,25 +247,39 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
         json!({"catalog":"main","schema":"sales","table":"orders","version":"41"})
     );
     assert_eq!(transfers[0]["content_type"], "text/csv");
-    assert_eq!(transfers[0]["object_id"], object("1"));
+    assert_eq!(transfers[0]["object_id"], csv("1"));
 
     let events = server.events().await;
-    let orders = of_object(&events, &object("1"));
+    let orders = of_object(&events, &csv("1"));
     assert_eq!(orders[0]["outcome"], "fetched");
     assert_eq!(orders[0]["sha256"], "a".repeat(64));
     assert_eq!(orders[1]["source"]["revision"], transfers[0]["revision"]);
     assert_eq!(
         orders[1]["content"],
-        json!({"kind":"file","upload_id":format!("upload-{}", object("1")),"sha256":"a".repeat(64),
+        json!({"kind":"file","upload_id":format!("upload-{}", csv("1")),"sha256":"a".repeat(64),
             "byte_length":5000,"filename":"main.sales.orders.csv","media_type":"text/csv",
             "representation":"original"})
     );
-    for described in ["2", "3", "5"] {
-        let table = of_object(&events, &object(described));
-        assert_eq!(table[0]["outcome"], "fetched", "{described}");
-        assert_eq!(table[1]["content"]["kind"], "text", "{described}");
+    // Every table keeps its description, whatever its export did, so no
+    // object ever changes kind.
+    for id in ["1", "2", "3", "4", "5"] {
+        let description = of_object(&events, &object(id));
+        assert_eq!(description[0]["outcome"], "fetched", "{id}");
+        assert_eq!(description[1]["content"]["kind"], "text", "{id}");
     }
-    let secret = of_object(&events, &object("4"));
+    assert_eq!(
+        outcome(&events, &csv("2")),
+        expect("skipped", "unsupported", "presence")
+    );
+    assert_eq!(
+        outcome(&events, &csv("3")),
+        expect("skipped", "too_large", "presence")
+    );
+    assert_eq!(
+        outcome(&events, &csv("5")),
+        expect("skipped", "unsupported", "presence")
+    );
+    let secret = of_object(&events, &csv("4"));
     assert_eq!(
         (
             &secret[0]["outcome"],
@@ -284,6 +335,7 @@ async fn databricks_without_a_warehouse_describes_every_table() {
         orders[1]["metadata"]["comment"].as_str().unwrap().len(),
         1023
     );
+    assert!(of_object(&events, &csv("1")).is_empty());
 }
 
 #[tokio::test]

@@ -34,7 +34,8 @@ const TABLE: &str = "application/vnd.snowflake.table";
 /// `host_patterns` allow exactly these.
 const HOST_SUFFIXES: [&str; 1] = [".snowflakecomputing.com"];
 /// Tables asked for per listing. `fromName` may or may not repeat the table
-/// it names, so one more than a page is asked for and a repeat is dropped.
+/// it names, so one more than a page is asked for, a repeat is dropped, and at
+/// most a page is read.
 const SHOW_LIMIT: usize = PAGE_SIZE + 1;
 
 /// Managed Snowflake inventories of the tables in selected schemas.
@@ -218,15 +219,17 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
         .filter(|tables| tables.len() <= SHOW_LIMIT)
         .ok_or(ConnectorError::Response)?;
     // A listing from a name may begin with that name's table, already read.
-    let tables = match listed.first() {
+    let unread = match listed.first() {
         Some(first) if !cursor.page.is_empty() && first["name"] == cursor.page.as_str() => {
             &listed[1..]
         }
         _ => &listed[..],
     };
+    // At most a page is read; a fifth table is listed again from the fourth.
+    let tables = &unread[..unread.len().min(PAGE_SIZE)];
     let exports = context.config["warehouse"].is_string();
     let observed_at_ms = observed_now()?;
-    let mut events = Vec::with_capacity(tables.len() * 2);
+    let mut events = Vec::with_capacity(tables.len() * 4);
     let mut identities = HashSet::with_capacity(tables.len());
     for info in tables {
         let mut table = table(container, database, schema, info)?;
@@ -266,13 +269,14 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
             warehouse::table_events(context, &WAREHOUSE, &table, observed_at_ms, export).await?,
         );
     }
-    let next = match listed.last() {
-        Some(last) if listed.len() == SHOW_LIMIT => {
-            Some(last["name"].clone()).filter(Value::is_string)
-        }
+    // A full listing, or one with a table left unread, continues from the
+    // last table read.
+    let more = listed.len() == SHOW_LIMIT || unread.len() > tables.len();
+    let next = match tables.last() {
+        Some(last) if more => Some(last["name"].clone()).filter(Value::is_string),
         _ => None,
     };
-    if listed.len() == SHOW_LIMIT && next.is_none() {
+    if more && next.is_none() {
         return Err(ConnectorError::Response);
     }
     cursor.advance(next.as_ref())?;

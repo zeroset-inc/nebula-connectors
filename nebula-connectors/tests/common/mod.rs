@@ -180,6 +180,11 @@ impl Server {
             .collect()
     }
 
+    /// The batches the service accepted, in order.
+    pub async fn batches(&self) -> Vec<Value> {
+        self.state.lock().await.batches.clone()
+    }
+
     pub async fn eligibility_for(&self, filename: &str, decision: Value) {
         self.state
             .lock()
