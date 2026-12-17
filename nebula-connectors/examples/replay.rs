@@ -17,7 +17,6 @@ struct Scenario {
     provider: String,
     authority: String,
     scope: Value,
-    #[serde(default)]
     config: Option<Value>,
     recurring: Option<bool>,
     steps: Vec<Step>,
@@ -37,24 +36,12 @@ struct Step {
 
 #[cfg(unix)]
 async fn launch(command: &[OsString], config: Value) -> Result<(), String> {
-    use std::{
-        io::Write,
-        os::unix::fs::OpenOptionsExt,
-        process::{Child, Command, Stdio},
-    };
+    use std::{io::Write, os::unix::fs::OpenOptionsExt, process::Stdio};
 
     struct RunFile(std::path::PathBuf);
     impl Drop for RunFile {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.0);
-        }
-    }
-
-    struct Process(Child);
-    impl Drop for Process {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
         }
     }
 
@@ -68,23 +55,19 @@ async fn launch(command: &[OsString], config: Value) -> Result<(), String> {
     let config_file = RunFile(path);
     write!(file, "{config}").map_err(|e| e.to_string())?;
     drop(file);
-    let child = Command::new(&command[0])
+    let status = tokio::process::Command::new(&command[0])
         .args(&command[1..])
         .env("CONNECTOR_RUN_FILE", &config_file.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .spawn()
+        .kill_on_drop(true)
+        .status()
+        .await
         .map_err(|e| format!("launch failed: {e}"))?;
-    let mut process = Process(child);
-    loop {
-        if let Some(status) = process.0.try_wait().map_err(|e| e.to_string())? {
-            if status.success() {
-                return Ok(());
-            }
-            return Err(format!("connector exited with {status}"));
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    if !status.success() {
+        return Err(format!("connector exited with {status}"));
     }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -98,35 +81,25 @@ async fn execute(
     live: bool,
     command: &[OsString],
 ) -> Result<Value, String> {
-    let Scenario {
-        provider,
-        authority,
-        scope,
-        config,
-        recurring,
-        steps,
-        transfers,
-        eligibility,
-    } = scenario;
-    let config = config.unwrap_or_else(|| json!({}));
-    let recurring = recurring.unwrap_or(true);
+    let provider = &scenario.provider;
+    let config = scenario.config.unwrap_or_else(|| json!({}));
+    let recurring = scenario.recurring.unwrap_or(true);
     let connection = json!({
-        "recurring":recurring,
-        "provider":provider, "authority":authority, "scope":scope, "config":config
+        "provider":provider, "authority":scenario.authority, "scope":scenario.scope,
+        "config":config, "recurring":recurring
     });
     let inventory = previous.is_none();
-    let mut replies = Vec::new();
-    let mut expected = Vec::new();
-    for step in steps {
-        replies.push(step.reply);
-        expected.push((step.operation, step.arguments));
-    }
-    let server = Server::start_as(&provider, &authority, replies, scope).await;
+    let (replies, expected): (Vec<_>, Vec<_>) = scenario
+        .steps
+        .into_iter()
+        .map(|step| (step.reply, (step.operation, step.arguments)))
+        .unzip();
+    let server = Server::start_as(provider, &scenario.authority, replies, scenario.scope).await;
     server.configure(config, recurring, live).await;
-    for (file, reply) in transfers {
+    for (file, reply) in scenario.transfers {
         server.transfer_for(&file, reply).await;
     }
-    for (file, decision) in eligibility {
+    for (file, decision) in scenario.eligibility {
         server.eligibility_for(&file, decision).await;
     }
     if let Some(last) = previous {
@@ -138,7 +111,7 @@ async fn execute(
     let timeout = Duration::from_secs(if live { 600 } else { 30 });
     let run = tokio::time::timeout(timeout, async {
         if command.is_empty() {
-            let adapter = registry::connector(&provider).ok_or("unknown provider")?;
+            let adapter = registry::connector(provider).ok_or("unknown provider")?;
             runner::run(adapter, server.client(), "run", "scan", inventory)
                 .await
                 .map_err(|error| error.to_string())
@@ -151,14 +124,8 @@ async fn execute(
     let actual = server.operations().await;
     for (index, (want, got)) in expected.iter().zip(&actual).enumerate() {
         if want != got {
-            return Err(format!(
-                "step {}: expected {} {}, received {} {}",
-                index + 1,
-                want.0,
-                want.1,
-                got.0,
-                got.1
-            ));
+            let step = index + 1;
+            return Err(format!("step {step}: expected {want:?}, received {got:?}"));
         }
     }
     if !live && actual.len() > expected.len() {
