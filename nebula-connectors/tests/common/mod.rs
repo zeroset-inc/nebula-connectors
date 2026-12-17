@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub struct StateData {
-    provider: &'static str,
-    authority: &'static str,
+    provider: String,
+    authority: String,
+    config: Value,
     replies: VecDeque<Value>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
@@ -50,20 +51,21 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub async fn start(connector: &'static str, replies: Vec<Value>, scope: Value) -> Self {
+    pub async fn start(connector: &str, replies: Vec<Value>, scope: Value) -> Self {
         Self::start_as(connector, "1077", replies, scope).await
     }
 
     /// Starts the service for a connection signed in as `authority`.
     pub async fn start_as(
-        connector: &'static str,
-        authority: &'static str,
+        connector: &str,
+        authority: &str,
         replies: Vec<Value>,
         scope: Value,
     ) -> Self {
         let state = Arc::new(Mutex::new(StateData {
-            provider: connector,
-            authority,
+            provider: connector.into(),
+            authority: authority.into(),
+            config: json!({}),
             replies: replies.into(),
             requests: vec![],
             eligibility: HashMap::new(),
@@ -112,7 +114,11 @@ impl Server {
         }
     }
 
-    fn client(&self) -> Client {
+    pub async fn configure(&self, config: Value) {
+        self.state.lock().await.config = config;
+    }
+
+    pub fn client(&self) -> Client {
         Client::new(
             &format!("http://{}", self.address),
             "workspace",
@@ -223,9 +229,10 @@ impl Server {
 }
 
 async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
+    let state = state.lock().await;
     Json(
         json!({"id":"connection","tenant_id":"tenant","workspace_id":"workspace","collection_id":"collection",
-        "provider":state.lock().await.provider,"authority":state.lock().await.authority,"config":{},"scope":state.lock().await.scope,
+        "provider":state.provider,"authority":state.authority,"config":state.config,"scope":state.scope,
         "scope_revision":1,"credential_revision":1,"authorization_revision":1,"fence":1,
         "mode":"hosted","credential_mode":"managed","state":"active","recurring":true}),
     )

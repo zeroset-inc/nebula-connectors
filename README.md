@@ -13,6 +13,18 @@ connector batches. `fixtures/protocol-v1.json` contains valid and invalid wire
 messages for every SDK and third-party implementation. Protocol version, provider
 configuration and cursor versions evolve independently.
 
+## Run a connector locally
+
+From the repository root, run the GitHub adapter against synthetic issues:
+
+```sh
+cargo run --locked -p nebula-connectors --example replay -- nebula-connectors/examples/github.json
+```
+
+This runs the SDK and adapter with a loopback service. No provider account or
+Nebula deployment is needed. See [CONTRIBUTING.md](CONTRIBUTING.md) to inspect
+events, test incremental sync or replay responses from your own GitHub repository.
+
 ## Conformance
 
 Run the schema and fixture checks from the repository root:

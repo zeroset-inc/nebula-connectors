@@ -1,0 +1,30 @@
+{
+  "provider": "dropbox",
+  "authority": "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc",
+  "scope": {
+    "containers": [
+      "id:F1"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "users.get_current_account",
+      "arguments": {},
+      "reply": {
+        "account_id": "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc",
+        "email": "ada@example.com"
+      }
+    },
+    {
+      "operation": "files.list_folder",
+      "arguments": {
+        "folder": "id:F1"
+      },
+      "reply": {
+        "entries": [],
+        "cursor": "c1",
+        "has_more": false
+      }
+    }
+  ]
+}

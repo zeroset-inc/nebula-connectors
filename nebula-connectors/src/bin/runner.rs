@@ -1,24 +1,12 @@
 #[path = "runner/agent.rs"]
 mod agent;
+#[path = "runner/registry.rs"]
+mod registry;
 
 use std::process::ExitCode;
 
 use nebula_connector_sdk::{
     Client, Connector, connector::effective_specification, runner, validation::decode_control,
-};
-use nebula_connectors::{
-    box_files::BoxFiles,
-    confluence::Confluence,
-    dropbox::Dropbox,
-    github::GitHub,
-    gmail::Gmail,
-    google_drive::GoogleDrive,
-    jira::Jira,
-    microsoft_files::{OneDrive, SharePoint},
-    notion::Notion,
-    outlook::Outlook,
-    slack::Slack,
-    teams::Teams,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -140,22 +128,7 @@ async fn shutdown() {
 }
 
 fn connector(provider: &str) -> Result<&'static dyn Connector, String> {
-    Ok(match provider {
-        "slack" => &Slack,
-        "google_drive" => &GoogleDrive,
-        "gmail" => &Gmail,
-        "onedrive" => &OneDrive,
-        "sharepoint" => &SharePoint,
-        "outlook" => &Outlook,
-        "teams" => &Teams,
-        "notion" => &Notion,
-        "confluence" => &Confluence,
-        "jira" => &Jira,
-        "box" => &BoxFiles,
-        "dropbox" => &Dropbox,
-        "github" => &GitHub,
-        _ => return Err(USAGE.into()),
-    })
+    registry::connector(provider).ok_or_else(|| USAGE.into())
 }
 
 const PROVIDERS: &[&str] = &[
