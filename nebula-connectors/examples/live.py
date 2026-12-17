@@ -106,6 +106,10 @@ def run(scenario, token):
                 if "request" not in message:
                     if child.wait() or message.get("state") != "sealed":
                         raise ValueError("incomplete inventory")
+                    for item in message["eligibility"]:
+                        scenario.setdefault("eligibility", {})[item["filename"]] = {
+                            "eligible": True, "max_bytes": 64 << 20, "reason": None,
+                        }
                     return message
                 request = message["request"]
                 name = request["operation"]

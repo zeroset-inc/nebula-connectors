@@ -23,7 +23,7 @@ cargo run --locked -p nebula-connectors --example replay -- nebula-connectors/ex
 
 This runs the SDK and adapter with a loopback service. No provider account or
 Nebula deployment is needed. See [CONTRIBUTING.md](CONTRIBUTING.md) to inspect
-events, test incremental sync or replay responses from your own GitHub repository.
+events, test incremental sync or run any registered adapter with a test account.
 
 ## Conformance
 

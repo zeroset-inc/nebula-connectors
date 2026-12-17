@@ -23,7 +23,7 @@ The example runs the same adapter registry and SDK as the runner. The shared
 [test service](nebula-connectors/tests/common/mod.rs) validates batches and
 simulates a managed connection, eligibility and file transfers. It does not
 enforce production broker policies, store file bytes, refresh credentials,
-or ingest documents. Runs have a 30-second deadline. Timestamps and IDs can vary.
+or ingest documents. Offline runs have a 30-second deadline. Timestamps and IDs can vary.
 
 ## Continue a change feed
 
@@ -39,30 +39,57 @@ the SDK. The Dropbox example advances an empty folder's cursor from c1 to c2.
 Only connectors implementing a change feed support this mode. Save each result
 to a different file so the shell does not truncate the input.
 
-## Try real GitHub data
+## Run against a test account
 
-With Python 3 and GitHub CLI signed in to github.com, choose your own small
-test repository with fewer than 20 issues and pull requests combined.
-Capture reads the user ID, issues and up to 20 comments per issue via
-`gh api`. Replay makes no outbound provider calls.
+Use a trusted checkout, a small test container and a short-lived read-only bearer
+token for that provider. Install the existing Python dependencies with
+`python3 -m pip install -r requirements-ci.txt` in a virtual environment.
+Run `live.py PROVIDER AUTHORITY CONTAINER [CONTAINER ...]` from the repo root.
+The prompt reads the token without echo. Only the Python process needs it.
 
 ```sh
 umask 077
 mkdir -p .nebula-dev
-python3 nebula-connectors/examples/capture_github.py OWNER/REPO > .nebula-dev/local.json &&
-  cargo run --locked -p nebula-connectors --example replay -- .nebula-dev/local.json
+python3 nebula-connectors/examples/live.py notion "$WORKSPACE_ID" "$PAGE_ID" --save .nebula-dev/page.json
+cargo run --locked -p nebula-connectors --example replay -- .nebula-dev/page.json
 ```
 
-Use only test data. Capture and output may contain private text, identities,
-cursors and request arguments. Keep them in the ignored `.nebula-dev/` directory.
-Never commit captures, provider credentials or customer data. CI uses synthetic
-fixtures and does not require gh.
+The first command after setup runs the Rust adapter against Notion and prints
+its events and checkpoint. The second replays the saved calls offline.
+Omit `--save` to skip writing a fixture. Each capture needs a new filename.
+
+| Provider | Authority | Container |
+| --- | --- | --- |
+| box | Numeric Box user ID | Folder ID |
+| confluence | Atlassian account ID | `cloudID~spaceID` |
+| dropbox | Account ID including `dbid:` | Folder ID including `id:` |
+| github | Numeric user ID | `owner/repo` |
+| gmail | Numeric Google account ID | Label ID |
+| google_drive | Numeric Google account ID | Folder ID |
+| jira | Atlassian account ID | `cloudID~PROJECT` |
+| notion | Workspace ID | Page ID |
+| onedrive | Entra object ID | Folder item ID |
+| outlook | Entra object ID | Mail folder ID |
+| sharepoint | Entra object ID | Document library drive ID |
+| slack | Team ID | Channel ID |
+| teams | Entra object ID | `teamID~channelID` |
+
+Live runs support full inventories only, with a ten-minute deadline. The adapter
+chooses the operations. Python validates arguments against the selected catalog
+and makes the requests. Provider HTTP errors stop the run. Original file transfers
+save a digest and size only. The local service simulates eligibility and upload
+receipts. Use fixture replay for change feeds, retries and intentional failures.
+
+Output and captures can include private messages, download links and cursors.
+Keep them in the ignored `.nebula-dev/` folder. Never commit actual captures,
+tokens or customer data. CI uses synthetic replies.
 
 ## Add an adapter
 
 1. Implement `Connector` in the provider crate and expose the module. Register
    it in [registry.rs](nebula-connectors/src/bin/runner/registry.rs) and update
-   the runner's provider list and usage. Add the provider operation catalog.
+   the runner's provider list and usage. Add the provider operation catalog,
+   its approved hosts in `live.py` and a synthetic inventory in `test_live.py`.
 2. Copy [github.json](nebula-connectors/examples/github.json). Set the provider,
    authority, scope and optional config object. Set `recurring` to `false` for a
    one-off inventory with an upper modification time bound. List broker operations

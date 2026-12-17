@@ -1,5 +1,7 @@
 import hashlib
 import json
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -46,6 +48,14 @@ class LiveTests(unittest.TestCase):
                 self.assertEqual(result["state"], "sealed")
                 self.assertEqual({step["operation"] for step in scenario["steps"]}, set(replies))
                 self.assertNotIn("test-only", json.dumps([scenario, result]))
+                with tempfile.NamedTemporaryFile(mode="w") as fixture:
+                    json.dump(scenario, fixture)
+                    fixture.flush()
+                    replay = subprocess.check_output([
+                        "cargo", "run", "--locked", "-q", "-p", "nebula-connectors",
+                        "--example", "replay", "--", fixture.name,
+                    ])
+                self.assertEqual(json.loads(replay)["checkpoint"], result["checkpoint"])
 
     @patch("live.download", return_value=b"hello")
     def test_file_and_text(self, download):

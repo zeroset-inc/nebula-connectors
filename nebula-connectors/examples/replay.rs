@@ -35,11 +35,7 @@ struct Step {
     reply: Value,
 }
 
-async fn execute(
-    scenario: Scenario,
-    previous: Option<Value>,
-    live: bool,
-) -> Result<Value, String> {
+async fn execute(scenario: Scenario, previous: Option<Value>, live: bool) -> Result<Value, String> {
     let Scenario {
         provider,
         authority,
