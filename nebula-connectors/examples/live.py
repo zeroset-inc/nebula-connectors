@@ -96,6 +96,10 @@ def fetch(provider, token, op, request):
     return json.loads(data)
 
 
+def interrupted(signum, frame):
+    raise SystemExit(128 + signum)
+
+
 def timed_out(signum, frame):
     raise TimeoutError("inventory exceeded ten minutes")
 
@@ -164,6 +168,8 @@ if __name__ == "__main__":
         parser.error("expected a nonempty access token")
     if not hasattr(signal, "SIGALRM"):
         parser.error("live mode requires a POSIX terminal")
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGALRM, timed_out)
     signal.alarm(600)
     try:
