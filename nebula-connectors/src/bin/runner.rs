@@ -9,6 +9,7 @@ use nebula_connector_sdk::{
 use nebula_connectors::{
     box_files::BoxFiles,
     confluence::Confluence,
+    databricks::Databricks,
     dropbox::Dropbox,
     github::GitHub,
     gmail::Gmail,
@@ -18,6 +19,7 @@ use nebula_connectors::{
     notion::Notion,
     outlook::Outlook,
     slack::Slack,
+    snowflake::Snowflake,
     teams::Teams,
 };
 use serde::Deserialize;
@@ -60,7 +62,7 @@ async fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: nebula-connector <slack|google_drive|gmail|onedrive|sharepoint|outlook|teams|notion|confluence|jira|box|dropbox|github> <spec|run> | pair --endpoint URL [--state-file PATH] | serve [--state-file PATH]";
+const USAGE: &str = "usage: nebula-connector <slack|google_drive|gmail|onedrive|sharepoint|outlook|teams|notion|confluence|jira|box|dropbox|github|databricks|snowflake> <spec|run> | pair --endpoint URL [--state-file PATH] | serve [--state-file PATH]";
 
 async fn execute() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -154,6 +156,8 @@ fn connector(provider: &str) -> Result<&'static dyn Connector, String> {
         "box" => &BoxFiles,
         "dropbox" => &Dropbox,
         "github" => &GitHub,
+        "databricks" => &Databricks,
+        "snowflake" => &Snowflake,
         _ => return Err(USAGE.into()),
     })
 }
@@ -172,4 +176,6 @@ const PROVIDERS: &[&str] = &[
     "box",
     "dropbox",
     "github",
+    "databricks",
+    "snowflake",
 ];
