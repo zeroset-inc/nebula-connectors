@@ -4,7 +4,7 @@ mod common;
 #[path = "../src/bin/runner/registry.rs"]
 mod registry;
 
-use std::{collections::HashMap, env, fs, time::Duration};
+use std::{collections::HashMap, env, ffi::OsString, fs, time::Duration};
 
 use common::Server;
 use nebula_connector_sdk::runner;
@@ -35,7 +35,69 @@ struct Step {
     reply: Value,
 }
 
-async fn execute(scenario: Scenario, previous: Option<Value>, live: bool) -> Result<Value, String> {
+#[cfg(unix)]
+async fn launch(command: &[OsString], config: Value) -> Result<(), String> {
+    use std::{
+        io::Write,
+        os::unix::fs::OpenOptionsExt,
+        process::{Child, Command, Stdio},
+    };
+
+    struct RunFile(std::path::PathBuf);
+    impl Drop for RunFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    struct Process(Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let path = env::temp_dir().join(format!("nebula-{}.json", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let config_file = RunFile(path);
+    write!(file, "{config}").map_err(|e| e.to_string())?;
+    drop(file);
+    let child = Command::new(&command[0])
+        .args(&command[1..])
+        .env("CONNECTOR_RUN_FILE", &config_file.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("launch failed: {e}"))?;
+    let mut process = Process(child);
+    loop {
+        if let Some(status) = process.0.try_wait().map_err(|e| e.to_string())? {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(format!("connector exited with {status}"));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn launch(_: &[OsString], _: Value) -> Result<(), String> {
+    Err("external commands require a Unix host".into())
+}
+
+async fn execute(
+    scenario: Scenario,
+    previous: Option<Value>,
+    live: bool,
+    command: &[OsString],
+) -> Result<Value, String> {
     let Scenario {
         provider,
         authority,
@@ -46,7 +108,6 @@ async fn execute(scenario: Scenario, previous: Option<Value>, live: bool) -> Res
         transfers,
         eligibility,
     } = scenario;
-    let adapter = registry::connector(&provider).ok_or("unknown provider")?;
     let config = config.unwrap_or_else(|| json!({}));
     let recurring = recurring.unwrap_or(true);
     let connection = json!({
@@ -74,10 +135,18 @@ async fn execute(scenario: Scenario, previous: Option<Value>, live: bool) -> Res
         }
         server.resume_from(last["checkpoint"].clone()).await;
     }
-    let run = tokio::time::timeout(
-        Duration::from_secs(if live { 600 } else { 30 }),
-        runner::run(adapter, server.client(), "run", "scan", inventory),
-    )
+    let timeout = Duration::from_secs(if live { 600 } else { 30 });
+    let run = tokio::time::timeout(timeout, async {
+        if command.is_empty() {
+            let adapter = registry::connector(&provider).ok_or("unknown provider")?;
+            runner::run(adapter, server.client(), "run", "scan", inventory)
+                .await
+                .map_err(|error| error.to_string())
+        } else {
+            launch(command, server.launch_config(inventory).await).await?;
+            server.finished().await
+        }
+    })
     .await;
     let actual = server.operations().await;
     for (index, (want, got)) in expected.iter().zip(&actual).enumerate() {
@@ -115,10 +184,15 @@ async fn execute(scenario: Scenario, previous: Option<Value>, live: bool) -> Res
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let previous = match args.as_slice() {
+    let (options, command) = match args.iter().position(|arg| arg == "--") {
+        Some(i) if i + 1 == args.len() => return Err("missing connector command".into()),
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args.as_slice(), &[][..]),
+    };
+    let previous = match options {
         [_] => None,
         [_, flag, path] if flag == "--incremental" => Some(fs::read(path)?),
-        _ => return Err("usage: replay SCENARIO.json [--incremental RESULT.json]".into()),
+        _ => return Err("replay FILE [--incremental RESULT] [-- COMMAND...]".into()),
     };
     let previous = previous
         .as_deref()
@@ -132,7 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serde_json::from_slice(&fs::read(&args[0])?)?
     };
-    let result = execute(scenario, previous, live).await?;
+    let result = execute(scenario, previous, live, command).await?;
     println!("{result}");
     Ok(())
 }
@@ -142,7 +216,7 @@ mod tests {
     use super::*;
 
     async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, String> {
-        execute(scenario, previous, false).await
+        execute(scenario, previous, false, &[]).await
     }
 
     fn github() -> Scenario {

@@ -10,6 +10,7 @@ use std::{
 
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Request, State},
     http::{StatusCode, header::AUTHORIZATION},
     middleware::{Next, from_fn_with_state},
@@ -26,6 +27,8 @@ pub struct StateData {
     config: Value,
     recurring: bool,
     live: bool,
+    inventory: Option<bool>,
+    started: bool,
     replies: VecDeque<Value>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
@@ -72,6 +75,8 @@ impl Server {
             config: json!({}),
             recurring: true,
             live: false,
+            inventory: None,
+            started: false,
             replies: replies.into(),
             requests: vec![],
             eligibility: HashMap::new(),
@@ -130,6 +135,23 @@ impl Server {
         state.config = config;
         state.recurring = recurring;
         state.live = live;
+    }
+
+    pub async fn launch_config(&self, inventory: bool) -> Value {
+        self.state.lock().await.inventory = Some(inventory);
+        json!({
+            "endpoint":format!("http://{}", self.address),
+            "workspace_id":"workspace", "collection_id":"collection", "connection_id":"connection",
+            "run_id":"run", "scan_id":"scan", "complete_inventory":inventory, "bearer":self.bearer
+        })
+    }
+
+    pub async fn finished(&self) -> Result<Run, String> {
+        let state = self.state.lock().await;
+        if state.run.state != "sealed" || state.batches.is_empty() {
+            return Err("connector exited without sealing a checkpointed run".into());
+        }
+        Ok(state.run.clone())
     }
 
     pub fn client(&self) -> Client {
@@ -264,8 +286,22 @@ async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
     )
 }
 
-async fn begin(State(state): State<Arc<Mutex<StateData>>>) -> Json<Run> {
-    Json(state.lock().await.run.clone())
+async fn begin(
+    State(state): State<Arc<Mutex<StateData>>>,
+    Json(request): Json<Value>,
+) -> Result<Json<Run>, StatusCode> {
+    let mut state = state.lock().await;
+    if request["id"] != state.run.id
+        || request["scan_id"] != state.run.scan_id
+        || request["complete_inventory"].as_bool().is_none()
+        || state
+            .inventory
+            .is_some_and(|mode| request["complete_inventory"] != mode)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state.started = true;
+    Ok(Json(state.run.clone()))
 }
 
 async fn renew() -> Json<Value> {
@@ -277,6 +313,9 @@ async fn eligibility(
     Json(request): Json<Value>,
 ) -> Json<Value> {
     let mut state = state.lock().await;
+    if !request["filename"].is_string() {
+        return Json(Value::Null);
+    }
     state.eligibility_requests.push(request.clone());
     let limit = if state.live { 64 << 20 } else { 196608 };
     Json(
@@ -310,6 +349,15 @@ async fn provider(
     Json(request): Json<Value>,
 ) -> axum::response::Response {
     let mut state = state.lock().await;
+    if !state.started
+        || state.run.state != "running"
+        || request["fence"] != state.run.fence
+        || !request["operation"].is_string()
+        || !request["arguments"].is_object()
+        || !request["id"].is_string()
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     state.requests.push(request.clone());
     let reply = if state.live {
         drop(state);
@@ -347,6 +395,9 @@ async fn transfer(
     Json(request): Json<Value>,
 ) -> axum::response::Response {
     let mut state = state.lock().await;
+    if !request["filename"].is_string() || !request["object_id"].is_string() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     state.transfer_requests.push(request.clone());
     let reply = if state.live {
         drop(state);
@@ -405,16 +456,42 @@ fn transfer_response(request: Value, reply: Value) -> axum::response::Response {
 
 async fn accept(
     State(state): State<Arc<Mutex<StateData>>>,
-    Json(batch): Json<Value>,
+    bytes: Bytes,
 ) -> axum::response::Response {
-    if ValidatedBatch::parse(&serde_json::to_vec(&batch).unwrap()).is_err() {
+    if ValidatedBatch::parse(&bytes).is_err() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let batch: Value = serde_json::from_slice(&bytes).unwrap();
     let mut state = state.lock().await;
     let events = batch["events"].as_array().unwrap();
-    state.run.cursor = events.last().unwrap()["cursor"].clone();
+    let Some((checkpoint, changes)) = events.split_last() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !state.started
+        || state.run.state != "running"
+        || batch["fence"] != state.run.fence
+        || batch["sequence"] != state.run.next_sequence
+        || checkpoint["type"] != "checkpoint"
+        || changes.iter().any(|event| event["type"] == "checkpoint")
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut sealed = false;
+    for (index, event) in changes.iter().enumerate() {
+        if event["type"] == "snapshot_complete" {
+            if state.inventory == Some(false)
+                || index + 1 != changes.len()
+                || event["scan_id"] != state.run.scan_id
+                || event["scope_revision"] != state.run.scope_revision
+            {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            sealed = true;
+        }
+    }
+    state.run.cursor = checkpoint["cursor"].clone();
     state.run.next_sequence += 1;
-    if events.iter().any(|e| e["type"] == "snapshot_complete") {
+    if sealed {
         state.run.state = "sealed".into();
     }
     state.batches.push(batch.clone());
@@ -422,9 +499,21 @@ async fn accept(
         "sha256":"0".repeat(64),"changes":events.iter().filter_map(|e|e.get("change_id")).collect::<Vec<_>>()})).into_response()
 }
 
-async fn complete(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
-    state.lock().await.run.state = "sealed".into();
-    Json(json!({"state":"sealed"}))
+async fn complete(
+    State(state): State<Arc<Mutex<StateData>>>,
+    Json(request): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let mut state = state.lock().await;
+    if state.inventory == Some(true)
+        || state.run.state != "running"
+        || state.batches.is_empty()
+        || request["fence"] != state.run.fence
+        || request["next_sequence"] != state.run.next_sequence
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state.run.state = "sealed".into();
+    Ok(Json(json!({"state":"sealed"})))
 }
 
 pub fn of_object<'a>(events: &'a [Value], object: &str) -> Vec<&'a Value> {

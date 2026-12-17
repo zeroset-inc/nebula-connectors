@@ -99,11 +99,13 @@ def timed_out(signum, frame):
     raise TimeoutError("inventory exceeded ten minutes")
 
 
-def run(scenario, token):
+def run(scenario, token, external=None):
     provider = scenario["provider"]
     operations = catalog(provider)
     command = ["cargo", "run", "--locked", "-q", "-p", "nebula-connectors",
                "--example", "replay", "--", "--pipe"]
+    if external:
+        command.extend(["--", *external])
     with subprocess.Popen(command, text=True, encoding="utf-8", stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as child:
         try:
@@ -141,7 +143,11 @@ if __name__ == "__main__":
     parser.add_argument("authority")
     parser.add_argument("container", nargs="+")
     parser.add_argument("--save", type=Path, help="write a new private replay fixture")
+    parser.add_argument("--exec", dest="external", nargs=argparse.REMAINDER,
+                        help="last option, followed by an executable and its arguments")
     args = parser.parse_args()
+    if args.external == []:
+        parser.error("--exec requires a connector command")
     scenario = {"provider": args.provider, "authority": args.authority,
                 "scope": {"containers": args.container}, "steps": []}
     if not sys.stdin.isatty():
@@ -154,7 +160,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGALRM, timed_out)
     signal.alarm(600)
     try:
-        result = run(scenario, token)
+        result = run(scenario, token, args.external)
         signal.alarm(0)
         if args.save:
             with os.fdopen(os.open(args.save, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
