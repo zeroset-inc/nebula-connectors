@@ -64,7 +64,8 @@ fixtures and does not require gh.
    it in [registry.rs](nebula-connectors/src/bin/runner/registry.rs) and update
    the runner's provider list and usage. Add the provider operation catalog.
 2. Copy [github.json](nebula-connectors/examples/github.json). Set the provider,
-   authority, scope and optional config object. List expected broker operations
+   authority, scope and optional config object. Set `recurring` to `false` for a
+   one-off inventory with an upper modification time bound. List broker operations
    in order, each with exact arguments and a synthetic reply. Replay compares
    the recorded requests with the script and rejects unexpected or unused steps.
    Optional `eligibility` and `transfers` maps key responses by filename.

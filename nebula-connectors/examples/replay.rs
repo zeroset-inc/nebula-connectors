@@ -19,6 +19,7 @@ struct Scenario {
     scope: Value,
     #[serde(default)]
     config: Option<Value>,
+    recurring: Option<bool>,
     steps: Vec<Step>,
     #[serde(default)]
     transfers: HashMap<String, Value>,
@@ -40,13 +41,16 @@ async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, St
         authority,
         scope,
         config,
+        recurring,
         steps,
         transfers,
         eligibility,
     } = scenario;
     let adapter = registry::connector(&provider).ok_or("unknown provider")?;
     let config = config.unwrap_or_else(|| json!({}));
+    let recurring = recurring.unwrap_or(true);
     let connection = json!({
+        "recurring":recurring,
         "provider":provider, "authority":authority, "scope":scope, "config":config
     });
     let inventory = previous.is_none();
@@ -57,7 +61,7 @@ async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, St
         expected.push((step.operation, step.arguments));
     }
     let server = Server::start_as(&provider, &authority, replies, scope).await;
-    server.configure(config).await;
+    server.configure(config, recurring).await;
     for (file, reply) in transfers {
         server.transfer_for(&file, reply).await;
     }
@@ -144,6 +148,16 @@ mod tests {
         assert!(text.contains("Fix login"));
         assert!(text.contains("Users see a 500."));
         assert_eq!(events.last().unwrap()["cursor"], result["checkpoint"]);
+    }
+
+    #[tokio::test]
+    async fn one_off_inventory_accepts_an_upper_time_bound() {
+        let mut scenario = github();
+        scenario.recurring = Some(false);
+        scenario.scope["modified"] = json!({"from_ms":10,"to_ms":20});
+        let result = replay(scenario, None).await.unwrap();
+        assert_eq!(result["state"], "sealed");
+        assert_eq!(result["events"][0]["outcome"], "skipped");
     }
 
     #[tokio::test]

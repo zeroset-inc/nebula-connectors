@@ -10,8 +10,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
+    extract::{Request, State},
+    http::{StatusCode, header::AUTHORIZATION},
+    middleware::{Next, from_fn_with_state},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -23,6 +24,7 @@ pub struct StateData {
     provider: String,
     authority: String,
     config: Value,
+    recurring: bool,
     replies: VecDeque<Value>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
@@ -40,6 +42,7 @@ pub struct StateData {
 /// by filename, and stores a 1 KiB original unless told otherwise.
 pub struct Server {
     address: std::net::SocketAddr,
+    bearer: String,
     pub state: Arc<Mutex<StateData>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -66,6 +69,7 @@ impl Server {
             provider: connector.into(),
             authority: authority.into(),
             config: json!({}),
+            recurring: true,
             replies: replies.into(),
             requests: vec![],
             eligibility: HashMap::new(),
@@ -90,6 +94,8 @@ impl Server {
             scope,
         }));
         let base = "/v1/workspaces/workspace/collections/collection/connections/connection";
+        let bearer = uuid::Uuid::new_v4().to_string();
+        let auth = from_fn_with_state(format!("Bearer {bearer}"), authorize);
         let router = Router::new()
             .route(base, get(connection))
             .route(&format!("{base}/runs"), post(begin))
@@ -101,6 +107,7 @@ impl Server {
             .route(&format!("{base}/runs/run/transfers"), post(transfer))
             .route(&format!("{base}/runs/run/batches"), post(accept))
             .route(&format!("{base}/runs/run/complete"), post(complete))
+            .layer(auth)
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -109,13 +116,16 @@ impl Server {
         });
         Self {
             address,
+            bearer,
             state,
             task,
         }
     }
 
-    pub async fn configure(&self, config: Value) {
-        self.state.lock().await.config = config;
+    pub async fn configure(&self, config: Value, recurring: bool) {
+        let mut state = self.state.lock().await;
+        state.config = config;
+        state.recurring = recurring;
     }
 
     pub fn client(&self) -> Client {
@@ -124,7 +134,7 @@ impl Server {
             "workspace",
             "collection",
             "connection",
-            "test-only-nebula-credential",
+            &self.bearer,
         )
         .unwrap()
     }
@@ -228,13 +238,25 @@ impl Server {
     }
 }
 
+async fn authorize(
+    State(expected): State<String>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let header = request.headers().get(AUTHORIZATION);
+    if header.map(|value| value.as_bytes()) != Some(expected.as_bytes()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(request).await
+}
+
 async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
     let state = state.lock().await;
     Json(
         json!({"id":"connection","tenant_id":"tenant","workspace_id":"workspace","collection_id":"collection",
         "provider":state.provider,"authority":state.authority,"config":state.config,"scope":state.scope,
         "scope_revision":1,"credential_revision":1,"authorization_revision":1,"fence":1,
-        "mode":"hosted","credential_mode":"managed","state":"active","recurring":true}),
+        "mode":"hosted","credential_mode":"managed","state":"active","recurring":state.recurring}),
     )
 }
 
