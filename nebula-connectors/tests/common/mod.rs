@@ -458,10 +458,10 @@ async fn accept(
     State(state): State<Arc<Mutex<StateData>>>,
     bytes: Bytes,
 ) -> axum::response::Response {
-    if ValidatedBatch::parse(&bytes).is_err() {
+    let Ok(validated) = ValidatedBatch::parse(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
-    let batch: Value = serde_json::from_slice(&bytes).unwrap();
+    };
+    let batch: Value = serde_json::from_slice(validated.bytes()).unwrap();
     let mut state = state.lock().await;
     let events = batch["events"].as_array().unwrap();
     let Some((checkpoint, changes)) = events.split_last() else {

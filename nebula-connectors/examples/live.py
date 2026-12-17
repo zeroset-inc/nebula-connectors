@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -106,8 +107,11 @@ def run(scenario, token, external=None):
                "--example", "replay", "--", "--pipe"]
     if external:
         command.extend(["--", *external])
-    with subprocess.Popen(command, text=True, encoding="utf-8", stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as child:
+    # Own the run file directory even if a provider error interrupts the Rust launcher.
+    with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+        command, text=True, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env=dict(os.environ, TMPDIR=directory), start_new_session=True,
+    ) as child:
         try:
             print(json.dumps(scenario), file=child.stdin, flush=True)
             for line in child.stdout:
@@ -134,7 +138,10 @@ def run(scenario, token, external=None):
             raise ValueError("runner exited without a result")
         finally:
             if child.poll() is None:
-                child.kill()
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 if __name__ == "__main__":

@@ -25,6 +25,44 @@ simulates a managed connection, eligibility and file transfers. It does not
 enforce production broker policies, store file bytes, refresh credentials,
 or ingest documents. Offline runs have a 30-second deadline. Timestamps and IDs can vary.
 
+## Run an external command
+
+On Linux or macOS, append `-- COMMAND [ARGS...]` to replay. No Rust adapter
+registration is required. The harness itself still builds with Cargo.
+
+```sh
+examples=nebula-connectors/examples
+cargo run --locked -p nebula-connectors --example replay -- "$examples/github.json" -- python3 "$examples/external.py"
+```
+
+The [Python example](nebula-connectors/examples/external.py) uses only the
+standard library. It emits the title of each issue and refuses to seal a listing
+that might need a second page. Replace the command with your own executable.
+Only run trusted code. Commands inherit your environment and are not sandboxed.
+Arguments pass directly to the program. Write diagnostics to stderr. The harness
+discards child stdout and prints its own JSON result.
+
+1. Read the JSON file named by `CONNECTOR_RUN_FILE`. It contains the loopback
+   endpoint, temporary bearer, workspace, collection, connection, run and scan
+   IDs and `complete_inventory`. Send the bearer only to this local service.
+2. GET the connection at
+   `/v1/workspaces/{workspace_id}/collections/{collection_id}/connections/{connection_id}`.
+   POST to its `/runs` endpoint with `id`, `scan_id` and `complete_inventory`.
+3. Under `/runs/{run_id}`, use `/requests` for provider operations. POST
+   [v1 batches](nebula-connector-sdk/schema/protocol-v1.json) to `/batches`
+   with the run fence and next sequence. End each batch with a checkpoint.
+   For a full inventory put `snapshot_complete` immediately before the final
+   checkpoint. For an incremental run use the supplied cursor and POST
+   `fence` and `next_sequence` to `/complete` after the last batch.
+4. Exit successfully after the service accepts the final request. Replay checks
+   the recorded operations against the fixture. The service must have sealed
+   the run, even if the process exits zero.
+
+For a live test, append `--exec COMMAND [ARGS...]` to the live command below.
+The same catalog and provider host restrictions apply. Offline scenarios can name
+a new provider without a catalog. This local launcher does not register or
+deploy third-party executables in production.
+
 ## Continue a change feed
 
 ```sh
@@ -84,7 +122,7 @@ Output and captures can include private messages, download links and cursors.
 Keep them in the ignored `.nebula-dev/` folder. Never commit actual captures,
 tokens or customer data. CI uses synthetic replies.
 
-## Add an adapter
+## Add a bundled Rust adapter
 
 1. Implement `Connector` in the provider crate and expose the module. Register
    it in [registry.rs](nebula-connectors/src/bin/runner/registry.rs) and update

@@ -1,7 +1,8 @@
 # Nebula connectors
 
 Apache-2.0 connector protocol, Rust SDK, provider adapters and shared control runtime.
-Connectors may use any language; the JSON Schema and shared fixtures define the wire contract.
+The local harness accepts HTTP connectors in any language. The bundled runner
+uses Rust adapters. The JSON Schema and shared fixtures define the wire contract.
 
 This is a foundation preview. The Slack adapter supports selected-channel inventories;
 only OneDrive and SharePoint transfer original files, and incremental synchronization
@@ -23,7 +24,8 @@ cargo run --locked -p nebula-connectors --example replay -- nebula-connectors/ex
 
 This runs the SDK and adapter with a loopback service. No provider account or
 Nebula deployment is needed. See [CONTRIBUTING.md](CONTRIBUTING.md) to inspect
-events, test incremental sync or run any registered adapter with a test account.
+events, test incremental sync or use a test account. To try a Python connector,
+see [Run an external command](CONTRIBUTING.md#run-an-external-command).
 
 ## Conformance
 

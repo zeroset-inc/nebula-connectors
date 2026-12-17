@@ -37,6 +37,15 @@ class ExternalTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(reason, result.stderr)
 
+    def test_provider_error_cleans_up_run_file(self):
+        scenario = json.loads(FIXTURE.read_text())
+        scenario["steps"] = []
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("tempfile.tempdir", directory), patch("live.download", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    live.run(scenario, "test-only", [sys.executable, str(EXAMPLE)])
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_external_live_capture(self):
         scenario = json.loads(FIXTURE.read_text())
         replies = [json.dumps(step["reply"]).encode() for step in scenario["steps"]]
