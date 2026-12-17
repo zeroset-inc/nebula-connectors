@@ -35,7 +35,11 @@ struct Step {
     reply: Value,
 }
 
-async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, String> {
+async fn execute(
+    scenario: Scenario,
+    previous: Option<Value>,
+    live: bool,
+) -> Result<Value, String> {
     let Scenario {
         provider,
         authority,
@@ -61,7 +65,7 @@ async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, St
         expected.push((step.operation, step.arguments));
     }
     let server = Server::start_as(&provider, &authority, replies, scope).await;
-    server.configure(config, recurring).await;
+    server.configure(config, recurring, live).await;
     for (file, reply) in transfers {
         server.transfer_for(&file, reply).await;
     }
@@ -75,7 +79,7 @@ async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, St
         server.resume_from(last["checkpoint"].clone()).await;
     }
     let run = tokio::time::timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(if live { 600 } else { 30 }),
         runner::run(adapter, server.client(), "run", "scan", inventory),
     )
     .await;
@@ -92,11 +96,11 @@ async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, St
             ));
         }
     }
-    if actual.len() > expected.len() {
+    if !live && actual.len() > expected.len() {
         return Err(format!("unexpected operation {}", actual[expected.len()].0));
     }
     let run = run
-        .map_err(|_| "replay exceeded 30 seconds")?
+        .map_err(|_| "connector run timed out")?
         .map_err(|error| format!("after {} requests: {error}", actual.len()))?;
     if actual.len() < expected.len() {
         return Err(format!("unused step {}", actual.len() + 1));
@@ -124,8 +128,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(serde_json::from_slice)
         .transpose()?;
-    let scenario = serde_json::from_slice(&fs::read(&args[0])?)?;
-    let result = replay(scenario, previous).await?;
+    let live = args[0] == "--pipe";
+    let scenario = if live {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        serde_json::from_str(&line)?
+    } else {
+        serde_json::from_slice(&fs::read(&args[0])?)?
+    };
+    let result = execute(scenario, previous, live).await?;
     println!("{result}");
     Ok(())
 }
@@ -133,6 +144,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn replay(scenario: Scenario, previous: Option<Value>) -> Result<Value, String> {
+        execute(scenario, previous, false).await
+    }
 
     fn github() -> Scenario {
         serde_json::from_str(include_str!("github.json")).unwrap()

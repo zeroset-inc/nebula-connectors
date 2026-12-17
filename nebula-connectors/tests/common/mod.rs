@@ -25,6 +25,7 @@ pub struct StateData {
     authority: String,
     config: Value,
     recurring: bool,
+    live: bool,
     replies: VecDeque<Value>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
@@ -70,6 +71,7 @@ impl Server {
             authority: authority.into(),
             config: json!({}),
             recurring: true,
+            live: false,
             replies: replies.into(),
             requests: vec![],
             eligibility: HashMap::new(),
@@ -122,10 +124,11 @@ impl Server {
         }
     }
 
-    pub async fn configure(&self, config: Value, recurring: bool) {
+    pub async fn configure(&self, config: Value, recurring: bool, live: bool) {
         let mut state = self.state.lock().await;
         state.config = config;
         state.recurring = recurring;
+        state.live = live;
     }
 
     pub fn client(&self) -> Client {
@@ -270,13 +273,30 @@ async fn eligibility(
 ) -> Json<Value> {
     let mut state = state.lock().await;
     state.eligibility_requests.push(request.clone());
+    let limit = if state.live { 64 << 20 } else { 196608 };
     Json(
         state
             .eligibility
             .get(request["filename"].as_str().unwrap())
             .cloned()
-            .unwrap_or_else(|| json!({"eligible":true,"max_bytes":196608,"reason":null})),
+            .unwrap_or_else(|| json!({"eligible":true,"max_bytes":limit,"reason":null})),
     )
+}
+
+// The caller holds the state lock so concurrent requests cannot cross replies.
+async fn exchange(request: &Value) -> Option<Value> {
+    let message = json!({"request":request});
+    tokio::task::spawn_blocking(move || {
+        use std::io::{self, Write};
+
+        writeln!(io::stdout(), "{message}").ok()?;
+        io::stdout().flush().ok()?;
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).ok()?;
+        serde_json::from_str(&line).ok()
+    })
+    .await
+    .ok()?
 }
 
 async fn provider(
@@ -285,7 +305,12 @@ async fn provider(
 ) -> axum::response::Response {
     let mut state = state.lock().await;
     state.requests.push(request.clone());
-    let Some(body) = state.replies.pop_front() else {
+    let reply = if state.live {
+        exchange(&request).await
+    } else {
+        state.replies.pop_front()
+    };
+    let Some(body) = reply else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     if let Some(status) = body["provider_status"].as_u64() {
@@ -312,7 +337,19 @@ async fn transfer(
 ) -> axum::response::Response {
     let mut state = state.lock().await;
     state.transfer_requests.push(request.clone());
-    let reply = match state
+    let reply = if state.live {
+        let Some(reply) = exchange(&request).await else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        reply
+    } else {
+        transfer_reply(&mut state, &request)
+    };
+    transfer_response(request, reply)
+}
+
+fn transfer_reply(state: &mut StateData, request: &Value) -> Value {
+    match state
         .transfers
         .get_mut(request["filename"].as_str().unwrap())
     {
@@ -320,7 +357,10 @@ async fn transfer(
         Some(Value::Array(replies)) => replies.first().cloned().unwrap_or_default(),
         Some(reply) => reply.clone(),
         None => Value::Null,
-    };
+    }
+}
+
+fn transfer_response(request: Value, reply: Value) -> axum::response::Response {
     if let Some(status) = reply["status"].as_u64() {
         let status = StatusCode::from_u16(status as u16).unwrap();
         return match reply["retry_after"].as_u64() {
@@ -347,7 +387,7 @@ async fn transfer(
     }
     Json(json!({"attempt_id":request["id"],
         "upload_id":format!("upload-{}", request["object_id"].as_str().unwrap()),
-        "sha256":"a".repeat(64),"byte_length":reply["byte_length"].as_u64().unwrap_or(1024)}))
+        "sha256":reply["sha256"].as_str().unwrap_or(&"a".repeat(64)),"byte_length":reply["byte_length"].as_u64().unwrap_or(1024)}))
     .into_response()
 }
 
