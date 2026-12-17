@@ -150,6 +150,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_service_renews_the_run() {
+        let server = Server::start("github", vec![], github().scope).await;
+        let client = server.client();
+        let run = client.begin("run", "scan", true).await.unwrap();
+        let lease = client.renew(&run).await.unwrap();
+        assert_eq!(lease.lease_remaining_ms, run.lease_remaining_ms);
+    }
+
+    #[tokio::test]
     async fn renders_issue_and_seals_inventory() {
         let result = replay(github(), None).await.unwrap();
         assert_eq!(result["state"], "sealed");

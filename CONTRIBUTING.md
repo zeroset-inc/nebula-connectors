@@ -41,7 +41,7 @@ to a different file so the shell does not truncate the input.
 
 ## Run against a test account
 
-Use a trusted checkout, a small test container and a short-lived read-only bearer
+Use a POSIX terminal, a trusted checkout, a small test container and a short-lived read-only bearer
 token for that provider. Install the existing Python dependencies with
 `python3 -m pip install -r requirements-ci.txt` in a virtual environment.
 Run `live.py PROVIDER AUTHORITY CONTAINER [CONTAINER ...]` from the repo root.

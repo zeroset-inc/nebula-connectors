@@ -101,6 +101,7 @@ impl Server {
         let router = Router::new()
             .route(base, get(connection))
             .route(&format!("{base}/runs"), post(begin))
+            .route(&format!("{base}/runs/run/renew"), post(renew))
             .route(&format!("{base}/runs/run/requests"), post(provider))
             .route(
                 &format!("{base}/runs/run/source-eligibility"),
@@ -267,6 +268,10 @@ async fn begin(State(state): State<Arc<Mutex<StateData>>>) -> Json<Run> {
     Json(state.lock().await.run.clone())
 }
 
+async fn renew() -> Json<Value> {
+    Json(json!({"lease_until":"2099-01-01T00:00:00Z","lease_remaining_ms":120000}))
+}
+
 async fn eligibility(
     State(state): State<Arc<Mutex<StateData>>>,
     Json(request): Json<Value>,
@@ -283,16 +288,17 @@ async fn eligibility(
     )
 }
 
-// The caller holds the state lock so concurrent requests cannot cross replies.
+// Lock stdin across each exchange, independently of lease and run state.
 async fn exchange(request: &Value) -> Option<Value> {
     let message = json!({"request":request});
     tokio::task::spawn_blocking(move || {
-        use std::io::{self, Write};
+        use std::io::{self, BufRead, Write};
 
+        let mut input = io::stdin().lock();
         writeln!(io::stdout(), "{message}").ok()?;
         io::stdout().flush().ok()?;
         let mut line = String::new();
-        io::stdin().read_line(&mut line).ok()?;
+        input.read_line(&mut line).ok()?;
         serde_json::from_str(&line).ok()
     })
     .await
@@ -306,6 +312,7 @@ async fn provider(
     let mut state = state.lock().await;
     state.requests.push(request.clone());
     let reply = if state.live {
+        drop(state);
         exchange(&request).await
     } else {
         state.replies.pop_front()
@@ -324,9 +331,13 @@ async fn provider(
         )
             .into_response();
     }
+    let length = match &body {
+        Value::String(text) => text.len(),
+        _ => serde_json::to_vec(&body).unwrap().len(),
+    };
     Json(
         json!({"attempt_id":request["id"],"status":200,"sha256":"0".repeat(64),
-        "byte_length":serde_json::to_vec(&body).unwrap().len(),"body":body}),
+        "byte_length":length,"body":body}),
     )
     .into_response()
 }
@@ -338,6 +349,7 @@ async fn transfer(
     let mut state = state.lock().await;
     state.transfer_requests.push(request.clone());
     let reply = if state.live {
+        drop(state);
         let Some(reply) = exchange(&request).await else {
             return StatusCode::BAD_GATEWAY.into_response();
         };

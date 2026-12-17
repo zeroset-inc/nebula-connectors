@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 from urllib.error import HTTPError
@@ -59,10 +60,7 @@ def download(request, op, limit):
         # A signed download URL gets a fresh GET without the provider credential.
         response = opener.open(Request(location), timeout=op["timeout_seconds"])
     with response:
-        data = response.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("response exceeds size limit")
-        return data
+        return response.read(limit + 1)
 
 
 def fetch(provider, token, op, request):
@@ -85,11 +83,20 @@ def fetch(provider, token, op, request):
     req.add_unredirected_header("Authorization", "Bearer " + token)
     limit = min(op["max_response_bytes"], request.get("max_response_bytes", op["max_response_bytes"]))
     data = download(req, op, limit)
+    if len(data) > limit:
+        return {"provider_status": 200, "code": "response_limit"}
     if op.get("response") == "file":
         return {"byte_length": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     if op.get("response") == "text":
-        return data.decode("utf-8")
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"provider_status": 200, "code": "invalid_response"}
     return json.loads(data)
+
+
+def timed_out(signum, frame):
+    raise TimeoutError("inventory exceeded ten minutes")
 
 
 def run(scenario, token):
@@ -142,12 +149,19 @@ if __name__ == "__main__":
     token = getpass.getpass(f"{args.provider} test access token: ")
     if not token or not token.isascii() or not token.isprintable():
         parser.error("expected a nonempty access token")
+    if not hasattr(signal, "SIGALRM"):
+        parser.error("live mode requires a POSIX terminal")
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(600)
     try:
         result = run(scenario, token)
+        signal.alarm(0)
         if args.save:
             with os.fdopen(os.open(args.save, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
                 json.dump(scenario, out)
         print(json.dumps(result))
+    except TimeoutError:
+        parser.exit(1, "provider or inventory deadline exceeded\n")
     except HTTPError as error:
         parser.exit(1, f"provider HTTP {error.code}\n")
     except (OSError, ValueError, KeyError, TypeError) as error:

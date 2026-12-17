@@ -57,6 +57,26 @@ class LiveTests(unittest.TestCase):
                     ])
                 self.assertEqual(json.loads(replay)["checkpoint"], result["checkpoint"])
 
+    def test_escaped_text_at_download_limit(self):
+        authority, folder, replies = CASES["dropbox"]
+        scenario = {"provider": "dropbox", "authority": authority,
+                    "scope": {"containers": [folder]}, "steps": []}
+
+        def respond(request, op, limit):
+            if op["id"] == "files.download":
+                return b'"' * limit
+            body = dict(replies[op["id"]])
+            if op["id"] == "files.list_folder":
+                body["entries"] = [{".tag": "file", "id": "id:A1", "name": "a.txt",
+                                    "size": 196608, "is_downloadable": True, "content_hash": "a" * 64,
+                                    "server_modified": "2026-10-27T18:46:00Z",
+                                    "client_modified": "2026-10-27T18:40:00Z", "rev": "a1c10ce0dd78"}]
+            return json.dumps(body).encode()
+
+        with patch("live.download", respond):
+            result = live.run(scenario, "test-only")
+        self.assertEqual(result["events"][1]["content"]["text"], '"' * 196608)
+
     @patch("live.download", return_value=b"hello")
     def test_file_and_text(self, download):
         ops = live.catalog("onedrive")
@@ -65,6 +85,11 @@ class LiveTests(unittest.TestCase):
         receipt = live.fetch("onedrive", "test", ops["items.original"], request)
         self.assertEqual(receipt, {"byte_length": 5, "sha256": hashlib.sha256(b"hello").hexdigest()})
         self.assertEqual(download.call_args.args[-1], 8)
+        request["max_response_bytes"] = 4
+        for name in ("items.original", "items.content"):
+            self.assertEqual(live.fetch("onedrive", "test", ops[name], request)["code"], "response_limit")
+        download.return_value = b"\xff"
+        self.assertEqual(live.fetch("onedrive", "test", ops["items.content"], request)["code"], "invalid_response")
 
     @patch("live.download")
     def test_rejects_invalid_arguments_and_hosts_before_io(self, download):
