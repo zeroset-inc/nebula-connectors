@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
@@ -21,9 +20,22 @@ const runPath = base + "/runs/run/"
 
 var invalid = errors.New("invalid local run request")
 
+type fenced struct {
+	Fence protocol.Integer `json:"fence"`
+}
+
+type transfer struct {
+	ObjectID    string `json:"object_id"`
+	Revision    string `json:"revision"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	UploadID    string `json:"upload_id"`
+}
+
 type service struct {
 	scenario
-	mu                                sync.Mutex
+	mu, pipe                          sync.Mutex
+	output                            io.Writer
 	input                             *json.Decoder
 	decoder                           *protocol.Decoder
 	catalog                           *catalog.Catalog
@@ -71,18 +83,27 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 			"credential_revision": 1, "authorization_revision": 1, "fence": 1,
 			"mode": "hosted", "credential_mode": "managed", "state": "active", "recurring": s.Recurring}, nil
 	}
-	if r.Method != "POST" || s.sealed {
+	if r.Method != "POST" || s.sealed || r.Header.Get("Content-Type") != "application/json" {
 		return nil, invalid
 	}
 	if s.started && path == runPath+"batches" {
 		return s.accept(data)
 	}
+	decode := func(target any) error { return protocol.DecodeControl(bytes.NewReader(data), target) }
 	var req object
-	if err := protocol.DecodeControl(bytes.NewReader(data), &req); err != nil {
+	if err := decode(&req); err != nil {
 		return nil, err
 	}
 	lease := object{"lease_until": "2099-01-01T00:00:00Z", "lease_remaining_ms": 120000}
-	if path == base+"/runs" && !s.started && req["id"] == "run" && req["scan_id"] == "scan" && req["complete_inventory"] == s.inventory {
+	if path == base+"/runs" && !s.started {
+		var begin struct {
+			ID                string `json:"id"`
+			ScanID            string `json:"scan_id"`
+			CompleteInventory bool   `json:"complete_inventory"`
+		}
+		if err := decode(&begin); err != nil || begin.ID != "run" || begin.ScanID != "scan" || begin.CompleteInventory != s.inventory {
+			return nil, invalid
+		}
 		s.started = true
 		return object{"id": "run", "scan_id": "scan", "fence": 1,
 			"scope_revision":      1,
@@ -91,34 +112,65 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 			"next_sequence": 0, "cursor": s.checkpoint, "state": "running",
 			"limits": protocol.V1Limits()}, nil
 	}
-	if !s.started || req["fence"] != json.Number("1") {
+	var fence fenced
+	if !s.started || json.Unmarshal(data, &fence) != nil || fence.Fence != 1 {
 		return nil, invalid
 	}
 	switch path {
 	case runPath + "renew":
+		if err := decode(&fence); err != nil {
+			return nil, err
+		}
 		return lease, nil
 	case runPath + "complete":
-		if s.inventory || s.sequence == 0 || req["next_sequence"] != json.Number(fmt.Sprint(s.sequence)) {
+		var complete struct {
+			fenced
+			NextSequence protocol.Integer `json:"next_sequence"`
+		}
+		if err := decode(&complete); err != nil || s.inventory || s.sequence == 0 || complete.NextSequence != s.sequence {
 			return nil, invalid
 		}
 		s.sealed = true
 		return object{"state": "sealed"}, nil
 	case runPath + "source-eligibility":
-		name, ok := req["filename"].(string)
-		if !ok {
+		var check struct {
+			fenced
+			Filename    *string `json:"filename"`
+			ContentType string  `json:"content_type"`
+			SizeBytes   *uint64 `json:"size_bytes"`
+		}
+		if err := decode(&check); err != nil || check.Filename == nil {
 			return nil, invalid
 		}
-		s.checks = append(s.checks, req)
-		if reply, ok := s.Eligibility[name]; ok {
-			return reply, nil
+		reply, ok := s.Eligibility[*check.Filename]
+		if !ok {
+			limit := 196608
+			if s.live {
+				limit = catalog.MaxFileBytes
+			}
+			reply = object{"eligible": true, "max_bytes": limit, "reason": nil}
 		}
-		limit := 196608
-		if s.live {
-			limit = catalog.MaxFileBytes
+		s.checks = append(s.checks, object{"request": req, "reply": reply})
+		return reply, nil
+	case runPath + "requests":
+		var request struct {
+			fenced
+			catalog.Request
 		}
-		return object{"eligible": true, "max_bytes": limit, "reason": nil}, nil
-	case runPath + "requests", runPath + "transfers":
-		return s.provider(w, req, strings.HasSuffix(path, "/transfers"))
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return s.provider(w, req, request.Request, nil)
+	case runPath + "transfers":
+		var request struct {
+			fenced
+			catalog.Request
+			transfer
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return s.provider(w, req, request.Request, &request.transfer)
 	}
 	return nil, invalid
 }

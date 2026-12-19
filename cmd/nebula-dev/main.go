@@ -71,7 +71,7 @@ func run(args []string) error {
 	if len(args) != 1 && (len(args) != 3 || args[1] != "--incremental") {
 		return usage
 	}
-	s := &service{operations: []object{}, checks: []object{}, files: []object{},
+	s := &service{operations: []object{}, checks: []object{}, files: []object{}, output: os.Stdout,
 		bearer: rand.Text(), inventory: len(args) == 1, live: args[0] == "--pipe", checkpoint: object{},
 		scenario: scenario{Recurring: true, Config: object{}}}
 	input := os.Stdin

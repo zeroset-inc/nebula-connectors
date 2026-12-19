@@ -45,6 +45,7 @@ class PublicDependencyBoundary(unittest.TestCase):
             "nested module": (go_mod, go_sum, {"tools/go.mod": "module example.com/tools\n"}),
             "workspace replacement": (go_mod, go_sum, {"go.work": workspace}),
             "workspace checksums": (go_mod, go_sum, {"go.work.sum": "example.com/fork v1.0.0 h1:x=\n"}),
+            "vendored module": (go_mod, go_sum, {"vendor/modules.txt": "# github.com/santhosh-tekuri/jsonschema/v6 v6.0.3\n"}),
         }.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)

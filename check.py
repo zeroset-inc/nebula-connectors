@@ -49,6 +49,8 @@ def go_errors(root):
     errors = []
     if any(p.name in ("go.work", "go.work.sum") for p in root.rglob("go.work*")):
         errors.append("Go workspaces require approval")
+    if (root / "vendor").exists():
+        errors.append("vendored Go modules require approval")
     for directive, fields, indirect in go_mod_entries((root / "go.mod").read_text()):
         if directive == "module":
             if fields != [GO_MODULE]:

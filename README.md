@@ -449,9 +449,8 @@ Never commit provider credentials or customer data; tests use synthetic fixtures
 - Checkpoints cover preceding accepted events. A schema-valid checkpoint does
   not by itself authorize advancement or deletion.
 
-See [Go connector foundations](../services/connectors/README.md) for decoder
-limits, dependency enforcement and test commands. Generated Rust types do not
-replace runtime validation.
+The [Go decoder](protocol) holds these limits, and [CONTRIBUTING.md](CONTRIBUTING.md)
+lists the test commands. Generated Rust types do not replace runtime validation.
 
 File readers require the service's authenticated run `source-eligibility`
 endpoint. They check the admitted representation before requesting provider

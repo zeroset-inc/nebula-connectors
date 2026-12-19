@@ -5,38 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
 )
 
-func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, error) {
-	id, _ := req["id"].(string)
-	name, _ := req["operation"].(string)
+func (s *service) provider(w http.ResponseWriter, req object, input catalog.Request, file *transfer) (any, error) {
+	id, name := input.ID, input.Operation
 	args, _ := req["arguments"].(object)
-	filename, _ := req["filename"].(string)
-	oid, _ := req["object_id"].(string)
-	if id == "" || name == "" || args == nil || file && (filename == "" || oid == "") {
+	if id == "" || name == "" || args == nil || file != nil && (file.Filename == "" || file.ObjectID == "") {
 		return nil, invalid
-	}
-	input := catalog.Request{ID: id, Operation: name}
-	input.Arguments, _ = json.Marshal(args)
-	if v, ok := req["max_response_bytes"]; ok {
-		n, ok := v.(json.Number)
-		if !ok {
-			return nil, invalid
-		}
-		limit, err := n.Int64()
-		if err != nil {
-			return nil, invalid
-		}
-		input.MaxResponseBytes = &limit
 	}
 	var plan catalog.Plan
 	if s.catalog != nil {
-		p, err := s.catalog.BoundedPlan(s.filter, input, "runner", file)
+		p, err := s.catalog.BoundedPlan(s.filter, input, "runner", file != nil)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -66,18 +49,18 @@ func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, e
 			"body": body, "max_response_bytes": plan.MaxResponseBytes,
 			"timeout_seconds": plan.TimeoutSeconds, "response": kind,
 			"redirect_hosts": plan.RedirectHosts}
-		if err := json.NewEncoder(os.Stdout).Encode(object{"request": req, "plan": op}); err != nil {
+		s.mu.Unlock()
+		err := s.exchange(object{"request": req, "plan": op}, &reply)
+		s.mu.Lock()
+		if err != nil {
 			return nil, err
 		}
-		if err := s.input.Decode(&reply); err != nil {
-			return nil, err
-		}
-	case file:
-		reply = s.Transfers[filename]
+	case file != nil:
+		reply = s.Transfers[file.Filename]
 		if list, ok := reply.([]any); ok && len(list) > 0 {
 			reply = list[0]
 			if len(list) > 1 {
-				s.Transfers[filename] = list[1:]
+				s.Transfers[file.Filename] = list[1:]
 			}
 		}
 	default:
@@ -87,7 +70,7 @@ func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, e
 		reply = s.Steps[0].Reply
 		s.Steps = s.Steps[1:]
 	}
-	if file {
+	if file != nil {
 		s.files = append(s.files, req)
 	} else {
 		s.operations = append(s.operations, req)
@@ -103,7 +86,7 @@ func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, e
 		w.WriteHeader(502)
 		return result, nil
 	}
-	if file {
+	if file != nil {
 		if code, ok := fields["status"].(json.Number); ok {
 			status, err := code.Int64()
 			if err != nil || status < 200 || status > 599 {
@@ -119,7 +102,7 @@ func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, e
 			w.WriteHeader(202)
 			return object{"attempt_id": id, "upload_id": upload}, nil
 		}
-		result := object{"attempt_id": id, "upload_id": "upload-" + oid, "sha256": strings.Repeat("a", 64), "byte_length": 1024}
+		result := object{"attempt_id": id, "upload_id": "upload-" + file.ObjectID, "sha256": strings.Repeat("a", 64), "byte_length": 1024}
 		for _, key := range []string{"sha256", "byte_length"} {
 			if v, ok := fields[key]; ok {
 				result[key] = v
@@ -144,4 +127,13 @@ func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, e
 		return nil, catalog.ErrPolicy
 	}
 	return object{"attempt_id": id, "status": 200, "sha256": digest(data), "byte_length": len(data), "body": reply}, nil
+}
+
+func (s *service) exchange(message object, reply *any) error {
+	s.pipe.Lock()
+	defer s.pipe.Unlock()
+	if err := json.NewEncoder(s.output).Encode(message); err != nil {
+		return err
+	}
+	return s.input.Decode(reply)
 }
