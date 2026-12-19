@@ -363,3 +363,14 @@ pub fn of_object<'a>(events: &'a [Value], object: &str) -> Vec<&'a Value> {
         .filter(|e| e["source"]["object_id"] == object)
         .collect()
 }
+
+pub fn outcome<'a>(events: &'a [Value], object: &str) -> (&'a str, &'a str, &'a str) {
+    let item = of_object(events, object);
+    assert_eq!(item.len(), 2, "{object}");
+    let text = |i: usize, field: &str| {
+        item[i][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{object} missing {field}"))
+    };
+    (text(0, "outcome"), text(0, "reason"), text(1, "type"))
+}

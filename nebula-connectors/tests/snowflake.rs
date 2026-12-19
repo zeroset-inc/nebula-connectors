@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Server, of_object};
+use common::{Server, of_object, outcome};
 use nebula_connector_sdk::connector::effective_specification;
 use nebula_connectors::snowflake::Snowflake;
 use serde_json::{Value, json};
@@ -29,16 +29,6 @@ fn csv(name: &str) -> String {
     format!("{}/csv", object(name))
 }
 
-fn outcome(events: &[Value], object: &str) -> (Value, Value, Value) {
-    let item = of_object(events, object);
-    assert_eq!(item.len(), 2, "{object}");
-    (
-        item[0]["outcome"].clone(),
-        item[0]["reason"].clone(),
-        item[1]["type"].clone(),
-    )
-}
-
 async fn start(replies: Vec<Value>, config: Value) -> Server {
     let server = Server::start_as(
         "snowflake",
@@ -53,23 +43,6 @@ async fn start(replies: Vec<Value>, config: Value) -> Server {
 
 fn configured() -> Value {
     json!({"account_host":HOST,"warehouse":"COMPUTE_WH"})
-}
-
-fn refuse(server: &Server, names: &[&str]) -> impl Future<Output = ()> {
-    let names: Vec<String> = names
-        .iter()
-        .map(|name| format!("{}.csv", object(name)))
-        .collect();
-    async move {
-        for name in names {
-            server
-                .eligibility_for(
-                    &name,
-                    json!({"eligible":false,"max_bytes":1,"reason":"table_import_required"}),
-                )
-                .await;
-        }
-    }
 }
 
 #[tokio::test]
@@ -90,7 +63,20 @@ async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
         configured(),
     )
     .await;
-    refuse(&server, &["ORDERS", "EVENTS", "REFUNDS", "ZETA"]).await;
+    let csv_files = [
+        "SALES.PUBLIC.ORDERS.csv",
+        "SALES.PUBLIC.EVENTS.csv",
+        "SALES.PUBLIC.REFUNDS.csv",
+        "SALES.PUBLIC.ZETA.csv",
+    ];
+    for filename in csv_files {
+        server
+            .eligibility_for(
+                filename,
+                json!({"eligible":false,"max_bytes":1,"reason":"table_import_required"}),
+            )
+            .await;
+    }
 
     assert_eq!(server.run(&Snowflake).await.unwrap().state, "sealed");
     let list = |from: Option<&str>| {
@@ -149,15 +135,7 @@ async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
         .iter()
         .map(|request| request["filename"].clone())
         .collect();
-    assert_eq!(
-        asked,
-        [
-            "SALES.PUBLIC.ORDERS.csv",
-            "SALES.PUBLIC.EVENTS.csv",
-            "SALES.PUBLIC.REFUNDS.csv",
-            "SALES.PUBLIC.ZETA.csv"
-        ]
-    );
+    assert_eq!(asked, csv_files);
     assert!(
         of_object(&events, &object("LOGS"))[1]["content"]["text"]
             .as_str()
@@ -222,15 +200,11 @@ async fn snowflake_exports_a_table_only_if_no_alteration_lands_during_the_export
     }
     assert_eq!(
         outcome(&events, &csv("BIG")),
-        (json!("skipped"), json!("too_large"), json!("presence"))
+        ("skipped", "too_large", "presence")
     );
     assert_eq!(
         outcome(&events, &csv("MOVING")),
-        (
-            json!("failed"),
-            json!("revision_changed"),
-            json!("presence")
-        )
+        ("failed", "revision_changed", "presence")
     );
 }
 

@@ -8,13 +8,14 @@ use nebula_connector_sdk::{
     ClientError, Connector, ConnectorError, Context, Page, Specification,
     client::CredentialMode,
     connector::{Capabilities, Resource, ResourcePage},
-    protocol::ConnectorEvent,
     scope::Recursion,
 };
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read, observed_now, offset_timestamp_ms, request},
+    common::{
+        Cursor, Response, Result, broker_read, observed_now, offset_timestamp_ms, page, request,
+    },
     files::{Fetched, transfer_original},
     warehouse::{self, Column, Exported, PAGE_SIZE, Table, Warehouse, plain_name},
 };
@@ -34,7 +35,7 @@ const SHOW_LIMIT: usize = PAGE_SIZE + 1;
 pub struct Snowflake;
 
 /// REST paths use unquoted identifiers. Broker templates also exclude `$`.
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     (1..=255).contains(&value.len())
         && !value.starts_with(|first: char| first.is_ascii_digit())
         && value
@@ -253,25 +254,13 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
             warehouse::table_events(context, &WAREHOUSE, &table, observed_at_ms, export).await?,
         );
     }
-    let more = listed.len() == SHOW_LIMIT || unread.len() > tables.len();
-    let next = match tables.last() {
-        Some(last) if more => Some(last["name"].clone()).filter(Value::is_string),
-        _ => None,
-    };
-    if more && next.is_none() {
-        return Err(ConnectorError::Response);
-    }
-    cursor.advance(next.as_ref())?;
+    let next = tables
+        .last()
+        .filter(|_| listed.len() == SHOW_LIMIT)
+        .map(|last| &last["name"]);
+    cursor.advance(next)?;
     let complete = cursor.container == schemas.len();
     page(cursor, events, complete)
-}
-
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
 }
 
 /// Snowflake listings identify tables by name, so a rename creates a new item.

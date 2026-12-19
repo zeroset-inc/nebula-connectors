@@ -1,27 +1,12 @@
 //! Connections select schemas within a catalog or database.
 use super::{Error, Operation, Resource, Result, common::*};
+use crate::{snowflake::identifier as snowflake_name, warehouse::plain_name as databricks_name};
 use serde_json::{Value, json};
 
-const SYSTEM_SCHEMAS: [&str; 1] = ["information_schema"];
 const SNOWFLAKE_LIMIT: usize = 100;
 
-fn databricks_name(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-}
-
-fn snowflake_name(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && !value.starts_with(|first: char| first.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 fn system_schema(name: &str) -> bool {
-    SYSTEM_SCHEMAS.contains(&name.to_ascii_lowercase().as_str())
+    name.eq_ignore_ascii_case("information_schema")
 }
 
 pub(super) fn plan(
@@ -121,17 +106,16 @@ fn snowflake(
     let mut items = vec![];
     for row in listed {
         let name = text(row, "name");
-        if name.is_empty() || name.len() > 255 || !page_token.is_empty() && name == page_token {
+        if name.is_empty() || name.len() > 255 || name == page_token {
             continue;
         }
         let readable = snowflake_name(name);
         if parent.is_empty() {
-            if label_valid(name) && matches(name, query) {
+            if matches(name, query) {
                 items.push(resource(name, name, "database", "", readable, false));
             }
         } else if text(row, "database_name") == parent
             && !system_schema(name)
-            && label_valid(name)
             && matches(name, query)
         {
             let id = format!("{parent}.{name}");

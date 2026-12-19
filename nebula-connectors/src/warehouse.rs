@@ -13,7 +13,10 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::{common::Result, files::Fetched};
+use crate::{
+    common::{Result, metadata_string, observation_id},
+    files::Fetched,
+};
 
 /// Budget up to four events per table within the runner's 98-event, 1 MiB limit.
 pub(crate) const PAGE_SIZE: usize = 4;
@@ -22,7 +25,6 @@ pub(crate) const MAX_TEXT_BYTES: usize = 96 << 10;
 pub(crate) const MAX_EXPORT_BYTES: u64 = 64 << 20;
 const MAX_COMMENT_CHARS: usize = 8192;
 const MAX_CELL_CHARS: usize = 1024;
-const MAX_METADATA_BYTES: usize = 1024;
 const OMITTED_LINE_BYTES: usize = 64;
 
 pub(crate) struct Warehouse {
@@ -58,6 +60,7 @@ pub(crate) struct Table<'a> {
     pub(crate) url: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Export {
     pub(crate) object_id: String,
     pub(crate) filename: String,
@@ -250,34 +253,15 @@ where
             None if table.stored_bytes.is_some_and(|size| size > max_bytes) => {
                 (untagged, Fetched::Skipped("too_large"))
             }
-            None => {
-                let object_id = request.object_id.clone();
-                let exported = export(Export {
-                    max_bytes,
-                    ..request
-                })
-                .await?;
-                match exported {
-                    Some(Exported { revision, fetched }) => {
-                        events.extend(item_events(
-                            context,
-                            warehouse,
-                            table,
-                            Item {
-                                object_id: &object_id,
-                                path: &table.filename(),
-                                revision: &revision,
-                                metadata,
-                                selection,
-                                fetched,
-                            },
-                            observed_at_ms,
-                        )?);
-                        return Ok(events);
-                    }
-                    None => (untagged, Fetched::Skipped("unsupported")),
-                }
-            }
+            None => match export(Export {
+                max_bytes,
+                ..request.clone()
+            })
+            .await?
+            {
+                Some(Exported { revision, fetched }) => (revision, fetched),
+                None => (untagged, Fetched::Skipped("unsupported")),
+            },
         }
     } else {
         (untagged, Fetched::Skipped(selection.reason()))
@@ -287,8 +271,8 @@ where
         warehouse,
         table,
         Item {
-            object_id: &format!("{}/csv", table.object_id),
-            path: &table.filename(),
+            object_id: &request.object_id,
+            path: &request.filename,
             revision: &revision,
             metadata,
             selection,
@@ -332,17 +316,11 @@ fn item_events(
     {
         source["url"] = link.into();
     }
-    let observation_id = stable_id(
+    let observation_id = observation_id(
+        context,
         &format!("{}-observation-v1", warehouse.provider),
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object_id.as_bytes(),
-            revision.as_bytes(),
-        ],
+        object_id,
+        revision,
     );
     let (outcome, reason) = match (selection, &fetched) {
         (Selection::Excluded, _) => ("skipped", selection.reason()),
@@ -392,24 +370,15 @@ fn item_events(
         .collect()
 }
 
-fn within(text: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, item_id: &str, path: &str) -> Value {
-    let bounded = |text: &str| within(text, MAX_METADATA_BYTES).to_owned();
     let mut metadata = json!({"provider":warehouse.provider,"item_id":item_id,
-        "title":bounded(path),"table":bounded(&table.name),"container_id":table.container,
-        "kind":bounded(&table.kind),"columns":table.columns.len()});
+        "title":metadata_string(path),"table":metadata_string(&table.name),"container_id":table.container,
+        "kind":metadata_string(&table.kind),"columns":table.columns.len()});
     if let Some(owner) = &table.owner {
-        metadata["owner"] = bounded(owner).into();
+        metadata["owner"] = metadata_string(owner).into();
     }
     if let Some(comment) = &table.comment {
-        metadata["comment"] = bounded(comment.trim()).into();
+        metadata["comment"] = metadata_string(comment.trim()).into();
     }
     metadata
 }
@@ -516,7 +485,7 @@ mod tests {
         assert_eq!(comment_kept.len(), 1023, "341 three-byte characters");
         assert!(comment.starts_with(comment_kept));
         assert_eq!(metadata["owner"].as_str().unwrap().len(), 1024);
-        assert_eq!(within("abc", 1024), "abc");
+        assert_eq!(metadata_string("abc"), "abc");
     }
 
     #[test]

@@ -8,13 +8,12 @@ use nebula_connector_sdk::{
     ClientError, Connector, ConnectorError, Context, Page, Specification,
     client::CredentialMode,
     connector::{Capabilities, Resource, ResourcePage},
-    protocol::ConnectorEvent,
     scope::Recursion,
 };
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read, observed_now, request},
+    common::{Cursor, Response, Result, broker_read, observed_now, page, request},
     files::transfer_original,
     warehouse::{self, Column, Exported, PAGE_SIZE, Table, Warehouse, plain_name},
 };
@@ -63,7 +62,7 @@ fn config_schema() -> Value {
         "required":["workspace_host"],"additionalProperties":false})
 }
 
-fn validate_context(context: &Context) -> Result<()> {
+fn validate_context(context: &Context) -> Result<&str> {
     let host = context.config["workspace_host"]
         .as_str()
         .unwrap_or_default();
@@ -82,7 +81,7 @@ fn validate_context(context: &Context) -> Result<()> {
     {
         return Err(ConnectorError::Configuration);
     }
-    Ok(())
+    Ok(host)
 }
 
 impl Connector for Databricks {
@@ -175,7 +174,7 @@ impl Connector for Databricks {
 }
 
 async fn read(context: &Context, value: &Value) -> Result<Page> {
-    validate_context(context)?;
+    let host = validate_context(context)?;
     let schemas = context.scope.containers();
     let mut cursor = Cursor::parse(value, schemas.len())?;
     let Some(container) = schemas.get(cursor.container) else {
@@ -193,9 +192,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
         Value::Array(tables) if tables.len() <= PAGE_SIZE => tables,
         _ => return Err(ConnectorError::Response),
     };
-    let host = context.config["workspace_host"]
-        .as_str()
-        .ok_or(ConnectorError::Configuration)?;
     let exports = context.config["warehouse_id"].is_string();
     let observed_at_ms = observed_now()?;
     let mut events = Vec::with_capacity(tables.len() * 2);
@@ -232,14 +228,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     cursor.advance(warehouse::next_token(&listing["next_page_token"])?)?;
     let complete = cursor.container == schemas.len();
     page(cursor, events, complete)
-}
-
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
 }
 
 fn table<'a>(

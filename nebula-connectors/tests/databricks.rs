@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Server, of_object};
+use common::{Server, of_object, outcome};
 use nebula_connector_sdk::{Connector, connector::effective_specification};
 use nebula_connectors::databricks::Databricks;
 use serde_json::{Value, json};
@@ -18,21 +18,6 @@ fn object(id: &str) -> String {
 
 fn csv(id: &str) -> String {
     format!("{}/csv", object(id))
-}
-
-fn outcome(events: &[Value], object: &str) -> (String, String, String) {
-    let item = of_object(events, object);
-    assert_eq!(item.len(), 2, "{object}");
-    let text = |value: &Value| value.as_str().unwrap().to_owned();
-    (
-        text(&item[0]["outcome"]),
-        text(&item[0]["reason"]),
-        text(&item[1]["type"]),
-    )
-}
-
-fn expect(outcome: &str, reason: &str, change: &str) -> (String, String, String) {
-    (outcome.into(), reason.into(), change.into())
 }
 
 fn table(id: &str, name: &str, table_type: &str) -> Value {
@@ -170,7 +155,7 @@ async fn databricks_describes_every_table_and_exports_only_what_the_engine_accep
     assert_eq!(of_object(&events, &object("5"))[1]["type"], "upsert");
     assert_eq!(
         outcome(&events, &csv("1")),
-        expect("skipped", "table_import_required", "presence")
+        ("skipped", "table_import_required", "presence")
     );
     assert_eq!(
         of_object(&events, &csv("1"))[0]["metadata"],
@@ -255,31 +240,18 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
         assert_eq!(description[0]["outcome"], "fetched", "{id}");
         assert_eq!(description[1]["content"]["kind"], "text", "{id}");
     }
-    assert_eq!(
-        outcome(&events, &csv("2")),
-        expect("skipped", "unsupported", "presence")
-    );
-    assert_eq!(
-        outcome(&events, &csv("3")),
-        expect("skipped", "too_large", "presence")
-    );
-    assert_eq!(
-        outcome(&events, &csv("5")),
-        expect("skipped", "unsupported", "presence")
-    );
-    let secret = of_object(&events, &csv("4"));
-    assert_eq!(
-        (
-            &secret[0]["outcome"],
-            &secret[0]["reason"],
-            &secret[1]["type"]
-        ),
-        (
-            &json!("failed"),
-            &json!("access_denied"),
-            &json!("presence")
-        )
-    );
+    for (id, status, reason) in [
+        ("2", "skipped", "unsupported"),
+        ("3", "skipped", "too_large"),
+        ("4", "failed", "access_denied"),
+        ("5", "skipped", "unsupported"),
+    ] {
+        assert_eq!(
+            outcome(&events, &csv(id)),
+            (status, reason, "presence"),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]
