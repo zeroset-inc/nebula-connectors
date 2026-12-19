@@ -1,0 +1,155 @@
+"""Capture a live inventory from one test account through the Go harness. Run from the repository root."""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+HARNESS = ["go", "run", "./cmd/nebula-dev"]
+CATALOGS = [json.loads(path.read_text())
+            for path in (Path(__file__).resolve().parents[1] / "policies").glob("*-v1.json")]
+HOSTS = {catalog["provider"]: {op["host"] for op in catalog["operations"] if op["caller"] == "runner"}
+         for catalog in CATALOGS}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def download(request, op, limit):
+    opener = build_opener(NoRedirect)
+    try:
+        response = opener.open(request, timeout=op["timeout_seconds"])
+    except HTTPError as error:
+        if error.code not in (301, 302, 303, 307, 308):
+            raise
+        location = error.headers.get("Location", "")
+        url = urlsplit(location)
+        hosts = op.get("redirect_hosts") or []
+        host = url.hostname or ""
+        if (url.scheme != "https" or url.username is not None or url.port not in (None, 443)
+                or not any(host.endswith(h[1:]) if h.startswith("*.") else host == h for h in hosts)):
+            raise ValueError("unexpected download redirect") from None
+        # A signed download URL gets a fresh GET without the provider credential.
+        response = opener.open(Request(location), timeout=op["timeout_seconds"])
+    with response:
+        return response.read(limit + 1)
+
+
+def fetch(provider, token, op):
+    url = urlsplit(op["url"])
+    if (url.scheme != "https" or url.netloc not in HOSTS[provider]
+            or op["method"] not in ("GET", "POST")):
+        raise ValueError("unexpected provider destination")
+    body = op["body"].encode() if op["body"] is not None else None
+    req = Request(op["url"], data=body, headers=op["headers"], method=op["method"])
+    req.add_unredirected_header("Authorization", "Bearer " + token)
+    limit = op["max_response_bytes"]
+    data = download(req, op, limit)
+    if len(data) > limit:
+        return {"provider_status": 200, "code": "response_limit"}
+    if op.get("response") == "file":
+        return {"byte_length": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    if op.get("response") == "text":
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"provider_status": 200, "code": "invalid_response"}
+    return json.loads(data)
+
+
+def interrupted(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def timed_out(signum, frame):
+    raise TimeoutError("inventory exceeded ten minutes")
+
+
+def run(scenario, token, external=None):
+    provider = scenario["provider"]
+    command = [*HARNESS, "--pipe"]
+    if external:
+        command.extend(["--", *external])
+    # Own the run file directory even if a provider error interrupts the Go launcher.
+    with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+        command, text=True, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env=dict(os.environ, TMPDIR=directory), start_new_session=True,
+    ) as child:
+        try:
+            print(json.dumps(scenario), file=child.stdin, flush=True)
+            for line in child.stdout:
+                message = json.loads(line)
+                if "request" not in message:
+                    if child.wait() or message.get("state") != "sealed":
+                        raise ValueError("incomplete inventory")
+                    for item in message["eligibility"]:
+                        scenario.setdefault("eligibility", {})[item["request"]["filename"]] = item["reply"]
+                    return message
+                request = message["request"]
+                name = request["operation"]
+                print(name, file=sys.stderr)
+                op = message["plan"]
+                reply = fetch(provider, token, op)
+                if op.get("response") == "file":
+                    scenario.setdefault("transfers", {}).setdefault(request["filename"], []).append(reply)
+                else:
+                    scenario["steps"].append({"operation": name, "arguments": request["arguments"],
+                                              "reply": reply})
+                print(json.dumps(reply), file=child.stdin, flush=True)
+            raise ValueError("runner exited without a result")
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("provider", choices=sorted(HOSTS))
+    parser.add_argument("authority")
+    parser.add_argument("container", nargs="+")
+    parser.add_argument("--save", type=Path, help="write a new private replay fixture")
+    parser.add_argument("--exec", dest="external", nargs=argparse.REMAINDER,
+                        help="last option, followed by an executable and its arguments")
+    args = parser.parse_args()
+    if args.external == []:
+        parser.error("--exec requires a connector command")
+    scenario = {"provider": args.provider, "authority": args.authority,
+                "scope": {"containers": args.container}, "steps": []}
+    if not sys.stdin.isatty():
+        parser.error("run interactively to enter a test account token")
+    token = getpass.getpass(f"{args.provider} test access token: ")
+    if not token or not token.isascii() or not token.isprintable():
+        parser.error("expected a nonempty access token")
+    if not hasattr(signal, "SIGALRM"):
+        parser.error("live mode requires a POSIX terminal")
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(600)
+    try:
+        result = run(scenario, token, args.external)
+        signal.alarm(0)
+        if args.save:
+            with os.fdopen(os.open(args.save, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+                json.dump(scenario, out)
+        print(json.dumps(result))
+    except TimeoutError:
+        parser.exit(1, "provider or inventory deadline exceeded\n")
+    except HTTPError as error:
+        parser.exit(1, f"provider HTTP {error.code}\n")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(1, f"live inventory failed ({type(error).__name__})\n")
