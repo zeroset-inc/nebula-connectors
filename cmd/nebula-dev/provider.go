@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -136,9 +137,18 @@ func (s *service) provider(w http.ResponseWriter, r *http.Request, req object, f
 		}
 		return result, nil
 	}
-	data, _ := json.Marshal(reply)
+	var data []byte
 	if text, ok := reply.(string); ok {
 		data = []byte(text)
+	} else {
+		// Measure compact provider JSON without expanding HTML into Unicode escapes.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(reply); err != nil {
+			return nil, err
+		}
+		data = bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	}
 	if s.catalog != nil && int64(len(data)) > plan.MaxResponseBytes {
 		return nil, catalog.ErrPolicy

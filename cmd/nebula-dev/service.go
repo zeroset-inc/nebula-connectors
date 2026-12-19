@@ -55,7 +55,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reply != nil {
-		json.NewEncoder(w).Encode(reply)
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.Encode(reply)
 	}
 }
 

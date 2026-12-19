@@ -74,3 +74,23 @@ func TestLeaseAndFence(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLResponseLimit(t *testing.T) {
+	t.Chdir("../..")
+	c, err := load("github")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []string{"14", "13"} {
+		s := service{catalog: c, scenario: scenario{Steps: []step{{Operation: "user.get", Arguments: object{}, Reply: object{"html": "<&>"}}}}}
+		req := object{"id": "attempt", "operation": "user.get", "arguments": object{}, "max_response_bytes": json.Number(limit)}
+		reply, err := s.provider(httptest.NewRecorder(), httptest.NewRequest("POST", runPath+"requests", nil), req, false)
+		if limit == "14" {
+			if err != nil || reply.(object)["byte_length"] != 14 {
+				t.Fatalf("at limit: %v %v", reply, err)
+			}
+		} else if err != catalog.ErrPolicy {
+			t.Errorf("over limit: %v", err)
+		}
+	}
+}
