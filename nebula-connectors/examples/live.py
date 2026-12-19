@@ -1,4 +1,4 @@
-"""Drive the replay example against one test account. Run from the workspace root."""
+"""Capture a live inventory from one test account through the Go harness. Run from the repository root."""
 
 import argparse
 import getpass
@@ -14,19 +14,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-POLICIES = Path(__file__).resolve().parents[1] / "policies"
-HOSTS = {
-    "box": ("api.box.com",),
-    "jira": ("api.atlassian.com",),
-    "confluence": ("api.atlassian.com",),
-    "dropbox": ("api.dropboxapi.com", "content.dropboxapi.com"),
-    "github": ("api.github.com",),
-    "gmail": ("gmail.googleapis.com",),
-    "google_drive": ("www.googleapis.com",),
-    "notion": ("api.notion.com",),
-    "slack": ("slack.com",),
-    **{name: ("graph.microsoft.com",) for name in ("onedrive", "sharepoint", "outlook", "teams")},
-}
+HARNESS = ["go", "run", "./cmd/nebula-dev"]
+CATALOGS = [json.loads(path.read_text())
+            for path in (Path(__file__).resolve().parents[1] / "policies").glob("*-v1.json")]
+HOSTS = {catalog["provider"]: {op["host"] for op in catalog["operations"] if op["caller"] == "runner"}
+         for catalog in CATALOGS}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -86,7 +78,7 @@ def timed_out(signum, frame):
 
 def run(scenario, token, external=None):
     provider = scenario["provider"]
-    command = ["go", "run", "./cmd/nebula-dev", "--pipe"]
+    command = [*HARNESS, "--pipe"]
     if external:
         command.extend(["--", *external])
     # Own the run file directory even if a provider error interrupts the Go launcher.

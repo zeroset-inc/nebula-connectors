@@ -40,7 +40,6 @@ Exit zero after the service seals the run.
 
 Offline fixtures for unregistered providers check scripted requests without a catalog. Live commands use
 `--exec COMMAND [ARGS...]` as the final option and require a provider catalog.
-Production deployment is separate.
 
 ## Continue a change feed
 
@@ -91,8 +90,8 @@ capture. Never commit captures, tokens or customer data.
 ## Add a bundled Rust adapter
 
 Implement `Connector`, register it in [runner.rs](nebula-connectors/src/bin/runner.rs)
-and update the runner list and usage. Add a catalog, approved hosts in
-`live.py` and a synthetic inventory in `test_live.py`.
+and update the runner list and usage. Add a catalog and a synthetic inventory
+in `test_live.py`.
 
 Copy [github.json](nebula-connectors/examples/github.json) and specify each
 operation, exact arguments and reply in order. Optional fields include `config`,

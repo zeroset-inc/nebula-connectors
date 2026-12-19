@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/zeroset-inc/nebula-connectors/scope"
 )
@@ -77,14 +79,7 @@ func Index(catalogs []*Catalog) (map[string]*Catalog, Destinations, error) {
 			}
 		}
 	}
-	var destinations Destinations
-	for host := range hosts {
-		destinations.Hosts = append(destinations.Hosts, host)
-	}
-	for pattern := range redirects {
-		destinations.Redirects = append(destinations.Redirects, pattern)
-	}
-	return index, destinations, nil
+	return index, Destinations{Hosts: slices.Collect(maps.Keys(hosts)), Redirects: slices.Collect(maps.Keys(redirects))}, nil
 }
 
 // ReadResponse reads a response body up to the plan's limit and reports
@@ -111,7 +106,7 @@ func FollowRedirect(ctx context.Context, client *http.Client, redirect *http.Res
 	location, err := redirect.Location()
 	_, _ = io.Copy(io.Discard, io.LimitReader(redirect.Body, 65536))
 	redirect.Body.Close()
-	if err != nil || location.Scheme != "https" || location.User != nil || location.Port() != "" && location.Port() != "443" || !RedirectAllowed(hosts, location.Hostname()) {
+	if err != nil || location.Scheme != "https" || location.User != nil || location.Port() != "" && location.Port() != "443" || !redirectAllowed(hosts, location.Hostname()) {
 		return nil, ErrDestination
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location.String(), nil)

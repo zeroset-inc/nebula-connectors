@@ -160,16 +160,12 @@ func (s *service) launch(command []string) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(object{"endpoint": server.URL,
+	err = errors.Join(json.NewEncoder(file).Encode(object{"endpoint": server.URL,
 		"workspace_id": "workspace", "collection_id": "collection", "connection_id": "connection",
 		"run_id": "run", "scan_id": "scan",
-		"complete_inventory": s.inventory, "bearer": s.bearer})
-	closeErr := file.Close()
+		"complete_inventory": s.inventory, "bearer": s.bearer}), file.Close())
 	if err != nil {
 		return err
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	timeout := 30 * time.Second
 	if s.live {

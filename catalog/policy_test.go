@@ -35,33 +35,58 @@ func loadTestCatalog(t *testing.T, change func(*Artifact)) (*Catalog, error) {
 	return LoadCatalog(data, hex.EncodeToString(hash[:]))
 }
 
-func fileOperation(change func(*Operation)) func(*Artifact) {
-	return func(a *Artifact) {
-		a.Operations[0].Response = "file"
-		a.Operations[0].MaxResponseBytes = MaxFileBytes
-		if change != nil {
-			change(&a.Operations[0])
+func bundled(t *testing.T, file string) *Catalog {
+	t.Helper()
+	data, err := os.ReadFile("../nebula-connectors/policies/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(file, err)
+	}
+	return c
+}
+
+func TestLoadCatalogRefusesUnsafeOperations(t *testing.T) {
+	if _, err := loadTestCatalog(t, nil); err != nil {
+		t.Fatalf("the unchanged operation was refused: %v", err)
+	}
+	for name, change := range map[string]func(*Operation){
+		"a control operation bound to a container":   func(o *Operation) { o.Caller = "control" },
+		"a file over the transfer bound":             func(o *Operation) { o.Response, o.MaxResponseBytes = "file", MaxFileBytes+1 },
+		"a file for a setup listing":                 func(o *Operation) { o.Response, o.Caller, o.ContainerArgument = "file", "control", "" },
+		"a file from a POST":                         func(o *Operation) { o.Response, o.Method = "file", "POST" },
+		"an inline reply of file size":               func(o *Operation) { o.MaxResponseBytes = maxInlineResponseBytes + 1 },
+		"an unknown response kind":                   func(o *Operation) { o.Response = "binary" },
+		"recursion without a container":              func(o *Operation) { o.Recursive, o.ContainerArgument = true, "" },
+		"a query template with a stray brace":        func(o *Operation) { o.QueryTemplates = map[string]string{"q": "'{drive' in parents"} },
+		"a query template with only a closing brace": func(o *Operation) { o.QueryTemplates = map[string]string{"q": "drive} in parents"} },
+		"a query template shadowing a query":         func(o *Operation) { o.QueryTemplates = map[string]string{"page": "{drive}"} },
+		"an array body template":                     func(o *Operation) { o.Method, o.BodyTemplate = "POST", json.RawMessage(`["{drive}"]`) },
+		"a placeholder inside a body string":         func(o *Operation) { o.Method, o.BodyTemplate = "POST", json.RawMessage(`{"path":"/x/{drive}"}`) },
+		"a body template with a stray brace":         func(o *Operation) { o.Method, o.BodyTemplate = "POST", json.RawMessage(`{"path":"{drive"}`) },
+		"a redirect to any host":                     func(o *Operation) { o.RedirectHosts = []string{"*"} },
+		"a redirect host with a trailing dot":        func(o *Operation) { o.RedirectHosts = []string{"*.com.", "sharepoint.com"} },
+		"a redirect host with an empty label":        func(o *Operation) { o.RedirectHosts = []string{"evil..com"} },
+		"an upper-case redirect host":                func(o *Operation) { o.RedirectHosts = []string{"*.Sharepoint.com"} },
+		"a redirect URL in place of a host":          func(o *Operation) { o.RedirectHosts = []string{"https://tenant.sharepoint.com"} },
+	} {
+		if _, err := loadTestCatalog(t, func(a *Artifact) { change(&a.Operations[0]) }); !errors.Is(err, ErrPolicy) {
+			t.Errorf("loaded %s: %v", name, err)
 		}
 	}
 }
 
-func TestFileResponsesMayBeLargeButOnlyAsARunnersDownload(t *testing.T) {
-	plan, err := testCatalog(t, fileOperation(nil)).Plan("file", json.RawMessage(`{"drive":"selected","item":"abc"}`), []string{"selected"})
+func TestFileResponsesMayBeLarge(t *testing.T) {
+	file := testCatalog(t, func(a *Artifact) { a.Operations[0].Response, a.Operations[0].MaxResponseBytes = "file", MaxFileBytes })
+	plan, err := file.Plan("file", json.RawMessage(`{"drive":"selected","item":"abc"}`), []string{"selected"})
 	if err != nil || !plan.File || plan.Text || plan.MaxResponseBytes != MaxFileBytes {
 		t.Fatalf("file plan: %+v %v", plan, err)
 	}
 	if plan, err = testCatalog(t, nil).Plan("file", json.RawMessage(`{"drive":"selected","item":"abc"}`), []string{"selected"}); err != nil || plan.File {
 		t.Fatalf("an inline reply planned as a file: %+v %v", plan, err)
-	}
-	for name, change := range map[string]func(*Artifact){
-		"a file over the transfer bound": fileOperation(func(o *Operation) { o.MaxResponseBytes = MaxFileBytes + 1 }),
-		"a file for a setup listing":     fileOperation(func(o *Operation) { o.Caller, o.ContainerArgument = "control", "" }),
-		"a file from a POST":             fileOperation(func(o *Operation) { o.Method = "POST" }),
-		"an inline reply of file size":   func(a *Artifact) { a.Operations[0].MaxResponseBytes = MaxInlineResponseBytes + 1 },
-	} {
-		if _, err := loadTestCatalog(t, change); !errors.Is(err, ErrPolicy) {
-			t.Errorf("catalog accepted %s: %v", name, err)
-		}
 	}
 }
 
@@ -136,40 +161,8 @@ func TestQueryTemplateFillsOnlyIdentifierArgumentsIntoTheQuery(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesMalformedTemplatesAndResponseKinds(t *testing.T) {
-	changes := map[string]func(*Artifact){
-		"stray brace":                 func(a *Artifact) { a.Operations[0].QueryTemplates = map[string]string{"q": "'{drive' in parents"} },
-		"closing brace only":          func(a *Artifact) { a.Operations[0].QueryTemplates = map[string]string{"q": "drive} in parents"} },
-		"template shadowing a query":  func(a *Artifact) { a.Operations[0].QueryTemplates = map[string]string{"page": "{drive}"} },
-		"unknown response kind":       func(a *Artifact) { a.Operations[0].Response = "binary" },
-		"recursion with no container": func(a *Artifact) { a.Operations[0].Recursive = true },
-	}
-	for name, change := range changes {
-		t.Run(name, func(t *testing.T) {
-			artifact := Artifact{Version: 1, Provider: "test", Revision: "v1", Operations: []Operation{{ID: "file", Caller: "runner", Method: "GET", Host: "api.example.com", Path: "/drives/{drive}", Arguments: json.RawMessage(`{"type":"object","properties":{"drive":{"type":"string"},"page":{"type":"string"}},"additionalProperties":false}`), Query: map[string]string{"page": "page"}, Credential: "bearer", MaxResponseBytes: 1024, TimeoutSeconds: 10, Quotas: []QuotaRule{{Namespace: "test", Scope: "app", Name: "reads", Cost: 1, Capacity: 10, WindowSeconds: 60, Concurrency: 2}}}}}
-			change(&artifact)
-			data, err := json.Marshal(artifact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hash := sha256.Sum256(data)
-			if _, err = LoadCatalog(data, hex.EncodeToString(hash[:])); !errors.Is(err, ErrPolicy) {
-				t.Fatalf("loaded: %v", err)
-			}
-		})
-	}
-}
-
 func TestDriveCatalogPinsListingsToSelectedFoldersAndReadsTextExports(t *testing.T) {
-	data, err := os.ReadFile("../nebula-connectors/policies/google-drive-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := bundled(t, "google-drive-v1.json")
 	const listing = `"pageSize":"2","fields":"nextPageToken,incompleteSearch,files(id,name,mimeType,createdTime,modifiedTime,version,size,webViewLink)","supportsAllDrives":"true","includeItemsFromAllDrives":"true"`
 	p, err := c.Plan("files.list", json.RawMessage(`{"folder":"F1",`+listing+`}`), []string{"F1"})
 	if err != nil {
@@ -191,15 +184,7 @@ func TestDriveCatalogPinsListingsToSelectedFoldersAndReadsTextExports(t *testing
 }
 
 func TestGmailCatalogPinsListingsToSelectedLabels(t *testing.T) {
-	data, err := os.ReadFile("../nebula-connectors/policies/gmail-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := bundled(t, "gmail-v1.json")
 	p, err := c.Plan("users.messages.list", json.RawMessage(`{"label":"INBOX","maxResults":"4","pageToken":"p2"}`), []string{"INBOX"})
 	if err != nil {
 		t.Fatal(err)
@@ -250,66 +235,37 @@ func TestContainerTemplateBindsTeamAndChannelTogether(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesUnsafeRedirectHosts(t *testing.T) {
-	for _, hosts := range [][]string{{"*"}, {"*.com.", "sharepoint.com"}, {"evil..com"}, {"*.Sharepoint.com"}, {"https://tenant.sharepoint.com"}} {
-		artifact := Artifact{Version: 1, Provider: "test", Revision: "v1", Operations: []Operation{{ID: "file", Caller: "runner", Method: "GET", Host: "api.example.com", Path: "/content", Arguments: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`), RedirectHosts: hosts, Credential: "bearer", MaxResponseBytes: 1024, TimeoutSeconds: 10, Quotas: []QuotaRule{{Namespace: "test", Scope: "app", Name: "reads", Cost: 1, Capacity: 10, WindowSeconds: 60, Concurrency: 2}}}}}
-		data, err := json.Marshal(artifact)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hash := sha256.Sum256(data)
-		if _, err = LoadCatalog(data, hex.EncodeToString(hash[:])); !errors.Is(err, ErrPolicy) {
-			t.Fatalf("redirect hosts %v loaded: %v", hosts, err)
-		}
-	}
-	if !RedirectAllowed([]string{"*.sharepoint.com"}, "contoso-my.sharepoint.com") || RedirectAllowed([]string{"*.sharepoint.com"}, "sharepoint.com") || RedirectAllowed([]string{"*.sharepoint.com"}, "evilsharepoint.com") {
+func TestWildcardRedirectHostMatchesOnlySubdomains(t *testing.T) {
+	if !redirectAllowed([]string{"*.sharepoint.com"}, "contoso-my.sharepoint.com") || redirectAllowed([]string{"*.sharepoint.com"}, "sharepoint.com") || redirectAllowed([]string{"*.sharepoint.com"}, "evilsharepoint.com") {
 		t.Fatal("wildcard redirect host matching")
 	}
 }
 
 func TestMicrosoftCatalogsBindListingsToSelectedContainers(t *testing.T) {
-	catalogs := map[string]*Catalog{}
-	for _, provider := range []string{"onedrive", "sharepoint", "outlook", "teams"} {
-		data, err := os.ReadFile("../nebula-connectors/policies/" + provider + "-v1.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(data)
-		if catalogs[provider], err = LoadCatalog(data, hex.EncodeToString(sum[:])); err != nil {
-			t.Fatalf("%s: %v", provider, err)
-		}
-	}
-	teams := []string{"T1~19:general@thread.tacv2"}
-	list, err := catalogs["teams"].Plan("messages.list", json.RawMessage(`{"team":"T1","channel":"19:general@thread.tacv2","top":"1"}`), teams)
+	teams, sharepoint := bundled(t, "teams-v1.json"), bundled(t, "sharepoint-v1.json")
+	channel := []string{"T1~19:general@thread.tacv2"}
+	list, err := teams.Plan("messages.list", json.RawMessage(`{"team":"T1","channel":"19:general@thread.tacv2","top":"1"}`), channel)
 	if err != nil || list.URL.Path != "/v1.0/teams/T1/channels/19:general@thread.tacv2/messages" {
 		t.Fatalf("Teams listing %v %v", list.URL, err)
 	}
-	if _, err = catalogs["teams"].Plan("messages.list", json.RawMessage(`{"team":"T2","channel":"19:general@thread.tacv2","top":"1"}`), teams); !errors.Is(err, ErrPolicy) {
+	if _, err = teams.Plan("messages.list", json.RawMessage(`{"team":"T2","channel":"19:general@thread.tacv2","top":"1"}`), channel); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("a channel in another team was listed: %v", err)
 	}
-	content, err := catalogs["sharepoint"].Plan("drives.items.content", json.RawMessage(`{"drive":"b!lib1","file":"T1"}`), []string{"b!lib1"})
+	content, err := sharepoint.Plan("drives.items.content", json.RawMessage(`{"drive":"b!lib1","file":"T1"}`), []string{"b!lib1"})
 	if err != nil || !content.Text || !slices.Equal(content.RedirectHosts, []string{"*.sharepoint.com"}) {
 		t.Fatalf("SharePoint download %+v %v", content, err)
 	}
-	if _, err = catalogs["sharepoint"].Plan("drives.items.content", json.RawMessage(`{"drive":"b!other","file":"T1"}`), []string{"b!lib1"}); !errors.Is(err, ErrPolicy) {
+	if _, err = sharepoint.Plan("drives.items.content", json.RawMessage(`{"drive":"b!other","file":"T1"}`), []string{"b!lib1"}); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("a file in an unselected library was read: %v", err)
 	}
-	read, err := catalogs["outlook"].Plan("messages.get", json.RawMessage(`{"message":"AAMk1=","select":"id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink"}`), []string{"inbox"})
+	read, err := bundled(t, "outlook-v1.json").Plan("messages.get", json.RawMessage(`{"message":"AAMk1=","select":"id,subject,from,toRecipients,receivedDateTime,lastModifiedDateTime,changeKey,body,webLink"}`), []string{"inbox"})
 	if err != nil || read.Headers.Get("Prefer") != `outlook.body-content-type="text"` {
 		t.Fatalf("Outlook message read %+v %v", read, err)
 	}
 }
 
 func TestNotionCatalogBindsPageReadsAndSendsItsVersion(t *testing.T) {
-	data, err := os.ReadFile("../nebula-connectors/policies/notion-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := bundled(t, "notion-v1.json")
 	page := "11111111-1111-1111-1111-111111111111"
 	p, err := c.Plan("pages.get", json.RawMessage(`{"page":"`+page+`"}`), []string{page})
 	if err != nil || p.URL.String() != "https://api.notion.com/v1/pages/"+page || p.Headers.Get("Notion-Version") != "2022-06-28" {
@@ -322,21 +278,7 @@ func TestNotionCatalogBindsPageReadsAndSendsItsVersion(t *testing.T) {
 
 func TestAtlassianCatalogsBindListingsToTheSelectedSpaceOrProject(t *testing.T) {
 	const cloud = "11111111-2222-3333-4444-555555555555"
-	load := func(name string) *Catalog {
-		t.Helper()
-		data, err := os.ReadFile("../nebula-connectors/policies/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(data)
-		c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		return c
-	}
-
-	confluence := load("confluence-v1.json")
+	confluence := bundled(t, "confluence-v1.json")
 	space := []string{cloud + "~98304"}
 	p, err := confluence.Plan("pages.list", json.RawMessage(`{"cloud":"`+cloud+`","space":"98304","limit":"4","status":"current","cursor":"abc="}`), space)
 	if err != nil || p.URL.String() != "https://api.atlassian.com/ex/confluence/"+cloud+"/wiki/api/v2/spaces/98304/pages?cursor=abc%3D&limit=4&status=current" {
@@ -346,7 +288,7 @@ func TestAtlassianCatalogsBindListingsToTheSelectedSpaceOrProject(t *testing.T) 
 		t.Fatalf("an unselected space was listed: %v", err)
 	}
 
-	jira := load("jira-v1.json")
+	jira := bundled(t, "jira-v1.json")
 	project := []string{cloud + "~OPS"}
 	search := `{"cloud":"` + cloud + `","project":"OPS","fields":"summary,description,status,issuetype,created,updated,comment","maxResults":"4"}`
 	p, err = jira.Plan("issues.search", json.RawMessage(search), project)
@@ -375,34 +317,10 @@ func TestBodyTemplateSendsTheBoundArgumentAsTheBodyTarget(t *testing.T) {
 	if _, err = c.Plan("file", json.RawMessage(`{"drive":"id:other"}`), []string{`id:a"b`}); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("an unselected folder was listed: %v", err)
 	}
-	for _, template := range []string{`["{drive}"]`, `{"path":"/x/{drive}"}`, `{"path":"{drive"}`} {
-		artifact := Artifact{Version: 1, Provider: "test", Revision: "v1", Operations: []Operation{{ID: "list", Caller: "runner", Method: "POST", Host: "api.example.com", Path: "/list",
-			Arguments: json.RawMessage(`{"type":"object","properties":{"drive":{"type":"string"}},"additionalProperties":false}`), BodyTemplate: json.RawMessage(template),
-			Credential: "bearer", MaxResponseBytes: 1024, TimeoutSeconds: 10, Quotas: []QuotaRule{{Namespace: "test", Scope: "app", Name: "reads", Cost: 1, Capacity: 10, WindowSeconds: 60, Concurrency: 2}}}}}
-		data, _ := json.Marshal(artifact)
-		hash := sha256.Sum256(data)
-		if _, err = LoadCatalog(data, hex.EncodeToString(hash[:])); !errors.Is(err, ErrPolicy) {
-			t.Fatalf("body template %s accepted: %v", template, err)
-		}
-	}
 }
 
 func TestBoxDropboxAndGitHubCatalogsBindTheirFolderOrRepository(t *testing.T) {
-	load := func(name string) *Catalog {
-		t.Helper()
-		data, err := os.ReadFile("../nebula-connectors/policies/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(data)
-		c, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-		if err != nil {
-			t.Fatal(name, err)
-		}
-		return c
-	}
-
-	box := load("box-v1.json")
+	box := bundled(t, "box-v1.json")
 	items := `{"folder":"55","fields":"id,type,name,size,sha1,created_at,modified_at","limit":"2","usemarker":"true"}`
 	if _, err := box.Plan("folders.items", json.RawMessage(items), []string{"56"}); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("an unselected Box folder was listed: %v", err)
@@ -412,20 +330,25 @@ func TestBoxDropboxAndGitHubCatalogsBindTheirFolderOrRepository(t *testing.T) {
 		t.Fatalf("Box download %+v %v", p, err)
 	}
 
-	dropbox := load("dropbox-v1.json")
+	dropbox := bundled(t, "dropbox-v1.json")
 	p, err = dropbox.Plan("files.list_folder", json.RawMessage(`{"folder":"id:F1"}`), []string{"id:F1"})
-	if err != nil || string(p.Body) != `{"limit":1,"path":"id:F1"}` || p.Headers.Get("Content-Type") != "application/json" {
-		t.Fatalf("Dropbox listing %s %v", p.Body, err)
+	if err != nil || string(p.Body) != `{"limit":1,"path":"id:F1"}` || p.Headers.Get("Content-Type") != "application/json" || *p.Cursor != (ListingCursor{Container: "id:F1", Reply: "cursor"}) {
+		t.Fatalf("Dropbox listing %s %+v %v", p.Body, p.Cursor, err)
 	}
 	if _, err = dropbox.Plan("files.list_folder", json.RawMessage(`{"folder":"id:F2"}`), []string{"id:F1"}); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("an unselected Dropbox folder was listed: %v", err)
 	}
+	presented := sha256.Sum256([]byte("AAc1"))
 	p, err = dropbox.Plan("files.list_folder_changes", json.RawMessage(`{"folder":"id:F1","cursor":"AAc1"}`), []string{"id:F1"})
-	if err != nil || p.URL.Path != "/2/files/list_folder/continue" || string(p.Body) != `{"cursor":"AAc1"}` {
-		t.Fatalf("Dropbox change feed %s %v", p.Body, err)
+	if err != nil || p.URL.Path != "/2/files/list_folder/continue" || string(p.Body) != `{"cursor":"AAc1"}` || *p.Cursor != (ListingCursor{Presented: hex.EncodeToString(presented[:]), Container: "id:F1", Reply: "cursor"}) {
+		t.Fatalf("Dropbox change feed %s %+v %v", p.Body, p.Cursor, err)
 	}
 	if _, err = dropbox.Plan("files.list_folder_changes", json.RawMessage(`{"folder":"id:F2","cursor":"AAc1"}`), []string{"id:F1"}); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("an unselected Dropbox folder's changes were read: %v", err)
+	}
+	p, err = dropbox.Plan("files.list_folder_continue", json.RawMessage(`{"cursor":"AAc1"}`), []string{"id:F1"})
+	if err != nil || *p.Cursor != (ListingCursor{Presented: hex.EncodeToString(presented[:]), Reply: "cursor"}) {
+		t.Fatalf("Dropbox continuation cursor %+v %v", p.Cursor, err)
 	}
 	p, err = dropbox.Plan("files.download", json.RawMessage(`{"arg":"{\"path\":\"id:A1\"}"}`), []string{"id:F1"})
 	if err != nil || p.URL.Host != "content.dropboxapi.com" || p.URL.Query().Get("arg") != `{"path":"id:A1"}` || p.Body != nil {
@@ -435,21 +358,7 @@ func TestBoxDropboxAndGitHubCatalogsBindTheirFolderOrRepository(t *testing.T) {
 		t.Fatalf("a Dropbox download by path was allowed: %v", err)
 	}
 
-	p, err = dropbox.Plan("files.list_folder", json.RawMessage(`{"folder":"id:F1"}`), []string{"id:F1"})
-	if err != nil || *p.Cursor != (ListingCursor{Container: "id:F1", Reply: "cursor"}) {
-		t.Fatalf("Dropbox listing cursor %+v %v", p.Cursor, err)
-	}
-	presented := sha256.Sum256([]byte("AAc1"))
-	p, err = dropbox.Plan("files.list_folder_continue", json.RawMessage(`{"cursor":"AAc1"}`), []string{"id:F1"})
-	if err != nil || *p.Cursor != (ListingCursor{Presented: hex.EncodeToString(presented[:]), Reply: "cursor"}) {
-		t.Fatalf("Dropbox continuation cursor %+v %v", p.Cursor, err)
-	}
-	p, err = dropbox.Plan("files.list_folder_changes", json.RawMessage(`{"folder":"id:F1","cursor":"AAc1"}`), []string{"id:F1"})
-	if err != nil || *p.Cursor != (ListingCursor{Presented: hex.EncodeToString(presented[:]), Container: "id:F1", Reply: "cursor"}) {
-		t.Fatalf("Dropbox change feed cursor %+v %v", p.Cursor, err)
-	}
-
-	github := load("github-v1.json")
+	github := bundled(t, "github-v1.json")
 	list := `{"owner":"acme","repo":"web","state":"all","sort":"created","direction":"asc","per_page":"4","page":"2"}`
 	p, err = github.Plan("issues.list", json.RawMessage(list), []string{"acme/web"})
 	if err != nil || p.URL.Path != "/repos/acme/web/issues" || p.URL.Query().Get("page") != "2" || p.Headers.Get("X-GitHub-Api-Version") != "2022-11-28" {
@@ -467,18 +376,11 @@ func setDropboxChangesByReference(o *Operation) {
 	o.BodyTemplate = json.RawMessage(`{"cursor":"{cursor}"}`)
 }
 
-func dropboxByReference(change func(*Operation)) func(*Artifact) {
-	return func(a *Artifact) {
+func TestReferencePlanPresentsTheDigestAndLeavesTheBodyToAdmission(t *testing.T) {
+	catalog := testCatalog(t, func(a *Artifact) {
 		a.Provider = "dropbox"
 		setDropboxChangesByReference(&a.Operations[0])
-		if change != nil {
-			change(&a.Operations[0])
-		}
-	}
-}
-
-func TestReferencePlanPresentsTheDigestAndLeavesTheBodyToAdmission(t *testing.T) {
-	catalog := testCatalog(t, dropboxByReference(nil))
+	})
 	digest := sha256.Sum256([]byte("AAc1"))
 	reference := hex.EncodeToString(digest[:])
 	p, err := catalog.Plan("files.list_folder_changes_by_reference", json.RawMessage(`{"drive":"selected","item":"x","cursor_sha256":"`+reference+`"}`), []string{"selected"})

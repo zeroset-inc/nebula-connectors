@@ -17,7 +17,7 @@ type Destinations struct {
 }
 
 func (d Destinations) Allows(host string) bool {
-	return slices.Contains(d.Hosts, host) || RedirectAllowed(d.Redirects, host)
+	return slices.Contains(d.Hosts, host) || redirectAllowed(d.Redirects, host)
 }
 
 func (d Destinations) Validate(u *url.URL) error {

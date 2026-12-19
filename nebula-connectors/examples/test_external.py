@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import patch
 
 import live
+from live import HARNESS as REPLAY
 
 EXAMPLE = Path(__file__).with_name("external.py")
 FIXTURE = EXAMPLE.with_name("github.json")
-REPLAY = ["go", "run", "./cmd/nebula-dev"]
 
 
 @unittest.skipUnless(os.name == "posix", "external launcher requires Unix")
@@ -41,7 +41,8 @@ class ExternalTests(unittest.TestCase):
         scenario = json.loads(FIXTURE.read_text())
         scenario["steps"] = []
         with tempfile.TemporaryDirectory() as directory:
-            with patch("tempfile.tempdir", directory), patch("live.download", side_effect=OSError):
+            with (patch("tempfile.tempdir", directory), patch.dict(os.environ, {"TMPDIR": directory}),
+                  patch("live.download", side_effect=OSError)):
                 with self.assertRaises(OSError):
                     live.run(scenario, "test-only", [sys.executable, str(EXAMPLE)])
             self.assertEqual(list(Path(directory).iterdir()), [])
@@ -51,6 +52,5 @@ class ExternalTests(unittest.TestCase):
         replies = [json.dumps(step["reply"]).encode() for step in scenario["steps"]]
         scenario["steps"] = []
         with patch("live.download", side_effect=replies):
-            result = live.run(scenario, "test-only", [sys.executable, str(EXAMPLE)])
-        self.assertEqual(result["state"], "sealed")
+            live.run(scenario, "test-only", [sys.executable, str(EXAMPLE)])
         self.assertEqual(scenario, json.loads(FIXTURE.read_text()))

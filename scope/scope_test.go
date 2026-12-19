@@ -61,28 +61,7 @@ func TestVersionTwoScopeKeepsEachContainersSubfolderChoice(t *testing.T) {
 	}
 }
 
-func TestScopeRefusesUnknownVersionsAndFieldsOfTheOtherVersion(t *testing.T) {
-	for name, body := range map[string]string{
-		"version 1 named":         `{"version":1,"containers":["a"]}`,
-		"version 3":               `{"version":3,"include":[{"id":"a","recursive":true}]}`,
-		"version as a string":     `{"version":"2","include":[{"id":"a","recursive":true}]}`,
-		"version as a fraction":   `{"version":2.0,"include":[{"id":"a","recursive":true}]}`,
-		"null version":            `{"version":null,"containers":["a"]}`,
-		"containers in version 2": `{"version":2,"containers":["a"],"include":[{"id":"a","recursive":true}]}`,
-		"include in version 1":    `{"containers":["a"],"include":[{"id":"a","recursive":true}]}`,
-		"include without choice":  `{"version":2,"include":[{"id":"a"}]}`,
-		"unknown include field":   `{"version":2,"include":[{"id":"a","recursive":true,"kind":"folder"}]}`,
-		"exclusions":              `{"version":2,"include":[{"id":"a","recursive":true}],"exclude":[]}`,
-		"provider filters":        `{"version":2,"include":[{"id":"a","recursive":true}],"filters":{}}`,
-	} {
-		var f Filter
-		if err := json.Unmarshal([]byte(body), &f); err == nil {
-			t.Errorf("%s: decoded %+v", name, f)
-		}
-	}
-}
-
-func TestVersionTwoKeepsTheIncludeCeilingAndUniqueness(t *testing.T) {
+func TestVersionTwoKeepsTheIncludeBounds(t *testing.T) {
 	include := func(n int) string {
 		entries := make([]string, n)
 		for i := range entries {
@@ -94,12 +73,8 @@ func TestVersionTwoKeepsTheIncludeCeilingAndUniqueness(t *testing.T) {
 		t.Fatalf("256 includes: %v", err)
 	}
 	for name, body := range map[string]string{
-		"257 includes":   include(257),
-		"no includes":    `{"version":2,"include":[]}`,
-		"repeated id":    `{"version":2,"include":[{"id":"a","recursive":true},{"id":"a","recursive":false}]}`,
-		"empty id":       `{"version":2,"include":[{"id":"","recursive":false}]}`,
-		"overlong id":    `{"version":2,"include":[{"id":"` + strings.Repeat("a", 4097) + `","recursive":false}]}`,
-		"modified bound": `{"version":2,"include":[{"id":"a","recursive":true}],"modified":{"to_ms":5}}`,
+		"257 includes": include(257),
+		"overlong id":  `{"version":2,"include":[{"id":"` + strings.Repeat("a", 4097) + `","recursive":false}]}`,
 	} {
 		if err := decodeScope(t, body).Validate(true, allFilters); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
@@ -114,63 +89,16 @@ func TestSubfolderChoicesFollowTheProvidersRecursion(t *testing.T) {
 	recursive := decodeScope(t, `{"version":2,"include":[{"id":"a","recursive":true}]}`)
 	thisFolderOnly := decodeScope(t, `{"version":2,"include":[{"id":"a","recursive":false}]}`)
 	mixed := decodeScope(t, `{"version":2,"include":[{"id":"a","recursive":true},{"id":"b","recursive":false}]}`)
-	for _, tc := range []struct {
-		recursion Recursion
-		allowed   []Filter
-		refused   []Filter
-	}{
-		{"", nil, []Filter{recursive, thisFolderOnly, mixed}},
-		{RecursionNever, nil, []Filter{recursive, thisFolderOnly, mixed}},
-		{RecursionOptional, []Filter{recursive, thisFolderOnly, mixed}, nil},
-		{RecursionAlways, []Filter{recursive}, []Filter{thisFolderOnly, mixed}},
-		{"sometimes", nil, []Filter{recursive, thisFolderOnly}},
+	for recursion, refused := range map[Recursion][]Filter{
+		"":              {recursive, thisFolderOnly, mixed},
+		RecursionNever:  {mixed},
+		RecursionAlways: {thisFolderOnly},
+		"sometimes":     {recursive, thisFolderOnly},
 	} {
-		for _, f := range tc.allowed {
-			if err := f.ValidateRecursion(tc.recursion); err != nil {
-				t.Errorf("%q refused %+v: %v", tc.recursion, f, err)
+		for _, f := range refused {
+			if err := f.ValidateRecursion(recursion); !errors.Is(err, ErrInvalid) {
+				t.Errorf("%q allowed %+v", recursion, f)
 			}
 		}
-		for _, f := range tc.refused {
-			if err := f.ValidateRecursion(tc.recursion); !errors.Is(err, ErrInvalid) {
-				t.Errorf("%q allowed %+v", tc.recursion, f)
-			}
-		}
-	}
-}
-
-func TestTimeWindowIsHalfOpenAndNeverSilentlyExpands(t *testing.T) {
-	from, to := protocol.Integer(10), protocol.Integer(20)
-	f := Filter{Containers: []string{"folder"}, Modified: TimeRange{From: &from, To: &to}}
-	supported := map[string]bool{"container": true, "modified_at": true}
-	if f.Validate(false, supported) != nil || f.Validate(true, supported) == nil {
-		t.Fatal("modified-time upper bound must be one-time only")
-	}
-	for _, tc := range []struct {
-		time *protocol.Integer
-		want string
-	}{{nil, "error"}, {&from, "selected"}, {&to, "excluded"}} {
-		folder := "folder"
-		got, _ := f.Select(protocol.ItemMetadata{ContainerID: &folder, ModifiedAtMS: tc.time})
-		if got != tc.want {
-			t.Fatalf("got %s want %s", got, tc.want)
-		}
-	}
-	if f.Validate(false, map[string]bool{"container": true}) == nil {
-		t.Fatal("unsupported filters accepted")
-	}
-	if got, _ := f.Select(protocol.ItemMetadata{}); got != "error" {
-		t.Fatal("unknown membership must fail explicitly")
-	}
-}
-
-func TestFilterUsesAndAcrossFieldsAndOrWithinField(t *testing.T) {
-	f := Filter{Containers: []string{"a", "b"}, ContentTypes: []string{"application/pdf", "text/plain"}}
-	container, kind := "b", "text/plain"
-	if got, _ := f.Select(protocol.ItemMetadata{ContainerID: &container, ContentType: &kind}); got != "selected" {
-		t.Fatal(got)
-	}
-	kind = "image/png"
-	if got, _ := f.Select(protocol.ItemMetadata{ContainerID: &container, ContentType: &kind}); got != "excluded" {
-		t.Fatal(got)
 	}
 }

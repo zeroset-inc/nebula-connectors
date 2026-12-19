@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"reflect"
@@ -13,7 +12,7 @@ import (
 	"github.com/zeroset-inc/nebula-connectors/catalog"
 )
 
-func (s *service) provider(w http.ResponseWriter, r *http.Request, req object, file bool) (any, error) {
+func (s *service) provider(w http.ResponseWriter, req object, file bool) (any, error) {
 	id, _ := req["id"].(string)
 	name, _ := req["operation"].(string)
 	args, _ := req["arguments"].(object)
@@ -49,22 +48,13 @@ func (s *service) provider(w http.ResponseWriter, r *http.Request, req object, f
 		if plan.Credential != "bearer" || plan.Cursor != nil && plan.Cursor.Held {
 			return nil, catalog.ErrPolicy
 		}
-		request, err := plan.NewRequest(r.Context(), "")
-		if err != nil {
-			return nil, err
-		}
 		var body any
-		if request.Body != nil && request.Body != http.NoBody {
-			data, err := io.ReadAll(request.Body)
-			request.Body.Close()
-			if err != nil {
-				return nil, err
-			}
-			body = string(data)
+		if len(plan.Body) > 0 {
+			body = string(plan.Body)
 		}
 		headers := map[string]string{}
-		for k := range request.Header {
-			headers[k] = request.Header.Get(k)
+		for k := range plan.Headers {
+			headers[k] = plan.Headers.Get(k)
 		}
 		kind := "json"
 		if plan.File {
@@ -72,14 +62,14 @@ func (s *service) provider(w http.ResponseWriter, r *http.Request, req object, f
 		} else if plan.Text {
 			kind = "text"
 		}
-		op := object{"id": name, "url": request.URL.String(), "method": request.Method, "headers": headers,
+		op := object{"id": name, "url": plan.URL.String(), "method": plan.Method, "headers": headers,
 			"body": body, "max_response_bytes": plan.MaxResponseBytes,
 			"timeout_seconds": plan.TimeoutSeconds, "response": kind,
 			"redirect_hosts": plan.RedirectHosts}
-		if err = json.NewEncoder(os.Stdout).Encode(object{"request": req, "plan": op}); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(object{"request": req, "plan": op}); err != nil {
 			return nil, err
 		}
-		if err = s.input.Decode(&reply); err != nil {
+		if err := s.input.Decode(&reply); err != nil {
 			return nil, err
 		}
 	case file:

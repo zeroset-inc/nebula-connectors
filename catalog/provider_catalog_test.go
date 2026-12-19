@@ -1,11 +1,8 @@
 package catalog
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -17,16 +14,7 @@ func TestEveryBundledCatalogLoadsIntoOneIndex(t *testing.T) {
 	}
 	var catalogs []*Catalog
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(data)
-		catalog, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-		if err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-		catalogs = append(catalogs, catalog)
+		catalogs = append(catalogs, bundled(t, filepath.Base(path)))
 	}
 	if _, _, err = Index(catalogs); err != nil {
 		t.Fatalf("the bundled catalogs cannot share one service: %v", err)
@@ -55,15 +43,7 @@ func TestCatalogsThatShareAQuotaBucketMustAgreeOnItsSize(t *testing.T) {
 }
 
 func TestSlackInventoryCatalogRestrictsChannelsAndOperations(t *testing.T) {
-	data, err := os.ReadFile("../nebula-connectors/policies/slack-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	catalog, err := LoadCatalog(data, hex.EncodeToString(sum[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	catalog := bundled(t, "slack-v1.json")
 	for _, tc := range []struct{ operation, args, method, url string }{
 		{"auth.test", `{}`, "POST", "https://slack.com/api/auth.test"},
 		{"conversations.info", `{"channel":"G2"}`, "GET", "https://slack.com/api/conversations.info?channel=G2"},

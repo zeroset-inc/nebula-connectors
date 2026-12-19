@@ -114,11 +114,11 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 		}
 		limit := 196608
 		if s.live {
-			limit = 64 << 20
+			limit = catalog.MaxFileBytes
 		}
 		return object{"eligible": true, "max_bytes": limit, "reason": nil}, nil
 	case runPath + "requests", runPath + "transfers":
-		return s.provider(w, r, req, strings.HasSuffix(path, "/transfers"))
+		return s.provider(w, req, strings.HasSuffix(path, "/transfers"))
 	}
 	return nil, invalid
 }
@@ -153,7 +153,6 @@ func (s *service) accept(data []byte) (any, error) {
 			}
 		}
 	}
-	// Keep the submitted wire representation, including optional fields.
 	var wire struct{ Events []object }
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()

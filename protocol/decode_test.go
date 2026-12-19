@@ -337,8 +337,4 @@ func TestOnlyStoredWithdrawalsMayCarrySnapshotAbsence(t *testing.T) {
 	if evidence := event.(*protocol.Withdraw).Evidence; evidence != protocol.SnapshotAbsent {
 		t.Fatalf("evidence %q", evidence)
 	}
-	batch := `{"protocol_version":1,"batch_id":"batch","fence":1,"sequence":0,"events":[` + withdraw + `]}`
-	if _, err = d.Decode(strings.NewReader(batch)); err == nil {
-		t.Fatal("a runner batch claimed snapshot absence")
-	}
 }

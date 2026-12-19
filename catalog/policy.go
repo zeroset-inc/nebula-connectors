@@ -26,7 +26,7 @@ const maxURLBytes = 16384
 // one request can hold. A file is handed to an engine upload, never to the
 // runner, and may be larger than a reply the runner parses.
 const (
-	MaxInlineResponseBytes = 2 << 20
+	maxInlineResponseBytes = 2 << 20
 	MaxFileBytes           = 64 << 20
 )
 
@@ -146,8 +146,8 @@ type ListingCursor struct {
 	Recursive bool
 }
 type Catalog struct {
-	provider, revision, digest string
-	operations                 map[string]compiledOperation
+	provider, digest string
+	operations       map[string]compiledOperation
 }
 
 type Plan struct {
@@ -180,9 +180,9 @@ var (
 	redirectHost     = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 )
 
-// RedirectAllowed reports whether host matches one of the patterns, where
+// redirectAllowed reports whether host matches one of the patterns, where
 // "*.example.com" matches subdomains of example.com but not example.com.
-func RedirectAllowed(patterns []string, host string) bool {
+func redirectAllowed(patterns []string, host string) bool {
 	for _, pattern := range patterns {
 		if suffix, wildcard := strings.CutPrefix(pattern, "*"); wildcard && strings.HasSuffix(host, suffix) && len(host) > len(suffix) || host == pattern {
 			return true
@@ -191,8 +191,6 @@ func RedirectAllowed(patterns []string, host string) bool {
 	return false
 }
 
-// fillTemplate replaces each {argument} with its string value, which must
-// satisfy valid.
 func fillTemplate(template string, arguments map[string]any, valid func(string) bool) (string, bool) {
 	ok := true
 	filled := templateArgument.ReplaceAllStringFunc(template, func(placeholder string) string {
@@ -308,7 +306,7 @@ func LoadCatalog(data []byte, expectedSHA256 string) (*Catalog, error) {
 	if artifact.Version != 1 || artifact.Provider == "" || len(artifact.Provider) > 64 || artifact.Revision == "" || len(artifact.Revision) > 128 || len(artifact.Operations) == 0 || len(artifact.Operations) > 128 {
 		return nil, ErrPolicy
 	}
-	catalog := &Catalog{provider: artifact.Provider, revision: artifact.Revision, digest: expectedSHA256, operations: map[string]compiledOperation{}}
+	catalog := &Catalog{provider: artifact.Provider, digest: expectedSHA256, operations: map[string]compiledOperation{}}
 	for _, operation := range artifact.Operations {
 		if _, duplicate := catalog.operations[operation.ID]; duplicate || operation.ID == "" || len(operation.ID) > 128 {
 			return nil, ErrPolicy
@@ -331,7 +329,7 @@ func LoadCatalog(data []byte, expectedSHA256 string) (*Catalog, error) {
 		if file && (operation.Caller != "runner" || operation.Method != http.MethodGet) {
 			return nil, ErrPolicy
 		}
-		responseLimit := int64(MaxInlineResponseBytes)
+		responseLimit := int64(maxInlineResponseBytes)
 		if file {
 			responseLimit = MaxFileBytes
 		}
@@ -467,7 +465,6 @@ func hasReference(v any) bool {
 }
 
 func (c *Catalog) Provider() string { return c.provider }
-func (c *Catalog) Revision() string { return c.revision }
 func (c *Catalog) Plan(operation string, args json.RawMessage, containers []string) (Plan, error) {
 	compiled, ok := c.operations[operation]
 	if !ok {
@@ -493,14 +490,7 @@ func (c *Catalog) Plan(operation string, args json.RawMessage, containers []stri
 	}
 	if rule.ContainerArgument != "" {
 		container, ok := arguments[rule.ContainerArgument].(string)
-		if !ok {
-			return Plan{}, ErrPolicy
-		}
-		allowed := false
-		for _, id := range containers {
-			allowed = allowed || container == id
-		}
-		if !allowed {
+		if !ok || !slices.Contains(containers, container) {
 			return Plan{}, ErrPolicy
 		}
 		bound = container
@@ -550,9 +540,6 @@ func (c *Catalog) Plan(operation string, args json.RawMessage, containers []stri
 		}
 		encoded, ok := v.(string)
 		if !ok {
-			return Plan{}, ErrPolicy
-		}
-		if len(encoded)+len(name) > maxURLBytes {
 			return Plan{}, ErrPolicy
 		}
 		urlBytes += len(url.QueryEscape(name)) + len(url.QueryEscape(encoded)) + 2

@@ -26,7 +26,6 @@ GO_TRANSITIVE = {"golang.org/x/text": "v0.42.0", "github.com/dlclark/regexp2": "
 
 
 def go_mod_entries(text):
-    """Yield each go.mod directive's fields, expanding blocks, and whether it is marked indirect."""
     block = None
     for line in text.splitlines():
         code, _, comment = line.partition("//")
@@ -45,10 +44,9 @@ def go_mod_entries(text):
 
 
 def go_errors(root):
-    errors = []
     if [p for p in root.rglob("go.mod") if "target" not in p.parts] != [root / "go.mod"]:
-        errors.append("nested or missing Go module requires approval")
-        return errors
+        return ["nested or missing Go module requires approval"]
+    errors = []
     if any(p.name in ("go.work", "go.work.sum") for p in root.rglob("go.work*")):
         errors.append("Go workspaces require approval")
     for directive, fields, indirect in go_mod_entries((root / "go.mod").read_text()):
