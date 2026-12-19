@@ -12,7 +12,6 @@ fn me() -> Value {
     json!({"code":"090001","data":[["XY12345","ADA"]]})
 }
 
-/// A Snowflake REST `Table` as the table listing returns it.
 fn table(name: &str, table_type: &str) -> Value {
     json!({"name":name,"database_name":"SALES","schema_name":"PUBLIC","kind":"PERMANENT",
         "table_type":table_type,"owner":"SYSADMIN","rows":1200,"bytes":1000,
@@ -26,12 +25,10 @@ fn object(name: &str) -> String {
     format!("SALES.PUBLIC.{name}")
 }
 
-/// The object a table's CSV export is synced as, apart from its description.
 fn csv(name: &str) -> String {
     format!("{}/csv", object(name))
 }
 
-/// An item's observation outcome and reason, and its change's type.
 fn outcome(events: &[Value], object: &str) -> (Value, Value, Value) {
     let item = of_object(events, object);
     assert_eq!(item.len(), 2, "{object}");
@@ -87,8 +84,7 @@ async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
             json!([orders, events, table("LOGS", "EXTERNAL"), table("Raw Data", "NORMAL"),
                 table("REFUNDS", "NORMAL")]),
             json!({"name":"EVENTS","columns":[{"name":"AT","datatype":"TIMESTAMP_NTZ(9)","nullable":true}]}),
-            // The first listing held five new tables; the fifth is read here,
-            // after a repeat of the fourth, the name this listing starts from.
+            // The fourth row repeats before the unread fifth row.
             json!([table("Raw Data", "NORMAL"), table("REFUNDS", "NORMAL"), table("ZETA", "NORMAL")]),
         ],
         configured(),
@@ -121,8 +117,7 @@ async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
     for name in ["ORDERS", "EVENTS", "LOGS", "Raw Data", "REFUNDS", "ZETA"] {
         assert_eq!(of_object(&events, &object(name)).len(), 2, "{name}");
     }
-    // The first page reads four tables: four descriptions, the export items of
-    // the two that have them, then its checkpoint.
+    // Four descriptions and two exports each emit two events, plus one checkpoint.
     assert_eq!(
         server.batches().await[0]["events"]
             .as_array()
@@ -148,7 +143,6 @@ async fn snowflake_reads_four_tables_a_page_and_describes_every_one() {
             .unwrap()
             .contains("| AT | TIMESTAMP_NTZ(9) |  |")
     );
-    // An external table and a name that needs quoting are never exported.
     let asked: Vec<Value> = server
         .eligibility_requests()
         .await
@@ -184,7 +178,7 @@ async fn snowflake_exports_a_table_only_if_no_alteration_lands_during_the_export
             altered("1792555200.123000000"),
             altered("1792555200.123000000"),
             altered("1792555200.000000000"),
-            // An insert lands while the export runs.
+            // An insert changes LAST_ALTERED during the export.
             altered("1792555260.000000000"),
         ],
         configured(),
@@ -198,7 +192,6 @@ async fn snowflake_exports_a_table_only_if_no_alteration_lands_during_the_export
             json!({"database":"SALES","schema":"PUBLIC","table":table}),
         )
     };
-    // A table that stores more than an export may hold is described unread.
     assert_eq!(
         server.operations().await[2..],
         [

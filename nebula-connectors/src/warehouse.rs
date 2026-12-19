@@ -1,12 +1,6 @@
-//! Table descriptions and exports shared by the warehouse adapters.
-//!
-//! A warehouse adapter syncs each table of a selected schema as up to two
-//! items. Every table is described as a Markdown document, with its columns,
-//! types and comments. A table that stores data is also exported as a CSV
-//! original, under its own object ID, which the engine builds into a table.
-//! The engine keeps a source a document or a table for good, so the two never
-//! share an object: an export that cannot be read leaves its own item skipped
-//! or failed, and the description stands either way.
+//! The engine fixes each source's kind until withdrawal. Markdown descriptions
+//! and CSV exports need separate object IDs so a failed export can leave the
+//! description available.
 
 use std::future::Future;
 
@@ -21,30 +15,19 @@ use serde_json::{Value, json};
 
 use crate::{common::Result, files::Fetched};
 
-/// Tables per page. Each costs up to four events, its description's and its
-/// export's, and up to `MAX_TEXT_BYTES` of description, so four keep a page
-/// within the runner's 98 events and 1 MiB batch.
+/// Budget up to four events per table within the runner's 98-event, 1 MiB limit.
 pub(crate) const PAGE_SIZE: usize = 4;
-/// The longest description. Columns past it are counted, not listed.
 pub(crate) const MAX_TEXT_BYTES: usize = 96 << 10;
-/// The largest CSV export, the service's ceiling for an original it holds.
-/// The catalogs' export operations allow exactly this much.
+/// The broker and both export catalogs cap original files at 64 MiB.
 pub(crate) const MAX_EXPORT_BYTES: u64 = 64 << 20;
-/// Longest table comment kept in the description; column comments keep
-/// `MAX_CELL_CHARS`.
 const MAX_COMMENT_CHARS: usize = 8192;
 const MAX_CELL_CHARS: usize = 1024;
-/// The most UTF-8 bytes a searchable metadata string may hold.
 const MAX_METADATA_BYTES: usize = 1024;
-/// Room kept for the line that counts the columns left out.
 const OMITTED_LINE_BYTES: usize = 64;
 
-/// What one warehouse adapter names its items and representations.
 pub(crate) struct Warehouse {
     pub(crate) provider: &'static str,
-    /// The description's representation version.
     pub(crate) description: &'static str,
-    /// The CSV export's representation, which names its source revisions.
     pub(crate) export: &'static str,
 }
 
@@ -55,36 +38,26 @@ pub(crate) struct Column {
     pub(crate) comment: Option<String>,
 }
 
-/// One table as its warehouse lists it.
 pub(crate) struct Table<'a> {
-    /// The selected schema, "catalog.schema" or "DATABASE.SCHEMA".
+    /// The selected schema, qualified by catalog or database.
     pub(crate) container: &'a str,
     pub(crate) name: String,
-    /// The warehouse's stable identity for the table.
     pub(crate) object_id: String,
-    /// How the description names its kind, such as "Managed table".
     pub(crate) kind: String,
-    /// The item's content type, which scope filters match: one for tables
-    /// and one for views.
     pub(crate) content_type: &'static str,
     pub(crate) format: Option<String>,
     pub(crate) owner: Option<String>,
     pub(crate) comment: Option<String>,
     pub(crate) columns: Vec<Column>,
     pub(crate) row_count: Option<u64>,
-    /// Bytes the warehouse stores for the table. An export is at least this
-    /// large, so a larger table is not exported.
+    /// The warehouse's storage size is an estimate for CSV eligibility.
     pub(crate) stored_bytes: Option<u64>,
     pub(crate) created_at_ms: Option<i64>,
-    /// When the table last changed, where the listing says.
     pub(crate) modified_at_ms: Option<i64>,
-    /// Whether the table stores data an export can read. A view, a foreign
-    /// table or a table whose name needs quoting has no export item.
     pub(crate) exportable: bool,
     pub(crate) url: Option<String>,
 }
 
-/// A table's CSV export, for the broker to store as an original.
 pub(crate) struct Export {
     pub(crate) object_id: String,
     pub(crate) filename: String,
@@ -93,8 +66,7 @@ pub(crate) struct Export {
 }
 
 impl Export {
-    /// The export's source revision, for a tag that changes whenever the
-    /// table's data changes, such as a Delta version.
+    /// The data tag must change whenever the table contents change.
     pub(crate) fn revision(&self, data_tag: &str) -> String {
         stable_id(
             self.representation,
@@ -113,13 +85,12 @@ impl Export {
     }
 }
 
-/// What an export did, under the revision it read.
 pub(crate) struct Exported {
     pub(crate) revision: String,
     pub(crate) fetched: Fetched,
 }
 
-/// A name an export can quote in a statement and a broker template.
+/// Export names must fit both the SQL identifier and broker template rules.
 pub(crate) fn plain_name(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && name
@@ -137,8 +108,6 @@ impl Table<'_> {
     }
 }
 
-/// The table as Markdown: its name, kind and owner, its comment, then one row
-/// per column. Columns that do not fit in `MAX_TEXT_BYTES` are counted.
 pub(crate) fn describe(table: &Table<'_>) -> String {
     let mut text = format!("# {}\n\n{}", table.full_name(), table.kind);
     if let Some(format) = &table.format {
@@ -182,7 +151,6 @@ pub(crate) fn describe(table: &Table<'_>) -> String {
     text
 }
 
-/// A value fit for one Markdown table cell: one line, no pipes, bounded.
 fn cell(value: &str) -> String {
     value
         .trim()
@@ -196,12 +164,10 @@ fn cell(value: &str) -> String {
         .collect()
 }
 
-/// The metadata scope filters match a table's description by.
 fn metadata(table: &Table<'_>) -> Result<ItemMetadata> {
     item_metadata(table, table.content_type, &table.full_name())
 }
 
-/// The metadata scope filters match one of a table's items by.
 fn item_metadata(table: &Table<'_>, content_type: &str, path: &str) -> Result<ItemMetadata> {
     let mut metadata = json!({"container_id":table.container,"path":path,
         "content_type":content_type});
@@ -214,18 +180,12 @@ fn item_metadata(table: &Table<'_>, content_type: &str, path: &str) -> Result<It
     serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)
 }
 
-/// Whether the scope selects the table, so an adapter can skip reading more
-/// about one it excludes.
 pub(crate) fn selected(context: &Context, table: &Table<'_>) -> Result<bool> {
     Ok(context.scope.select(&metadata(table)?) == Selection::Selected)
 }
 
-/// The table's items: its description, and its export when the table is
-/// exportable and the adapter can export. Each item is observed and, when
-/// selected, changed. `export` runs only for a selected export the engine
-/// accepts: it reads the table's data tag, transfers the CSV under that
-/// revision and answers what the transfer did, or `None` for a table without
-/// a tag.
+/// Without a data tag we cannot verify a new revision. A presence event
+/// keeps the previous export from being withdrawn when the inventory seals.
 pub(crate) async fn table_events<F>(
     context: &Context,
     warehouse: &Warehouse,
@@ -273,7 +233,6 @@ where
         max_bytes: MAX_EXPORT_BYTES,
         representation: warehouse.export,
     };
-    // The revision of an export that read no data tag.
     let untagged = request.revision("");
     let (revision, fetched) = if selection == Selection::Selected {
         let eligibility = context
@@ -340,10 +299,8 @@ where
     Ok(events)
 }
 
-/// One of a table's items, as an adapter read it.
 struct Item<'a> {
     object_id: &'a str,
-    /// The path the item's searchable title names.
     path: &'a str,
     revision: &'a str,
     metadata: ItemMetadata,
@@ -351,8 +308,6 @@ struct Item<'a> {
     fetched: Fetched,
 }
 
-/// An item's observation and, when it is selected, its change: an upsert of
-/// what was read, or a presence for an item skipped or failed.
 fn item_events(
     context: &Context,
     warehouse: &Warehouse,
@@ -437,7 +392,6 @@ fn item_events(
         .collect()
 }
 
-/// The longest prefix of `text` within `max_bytes`, cut between characters.
 fn within(text: &str, max_bytes: usize) -> &str {
     let mut end = max_bytes.min(text.len());
     while !text.is_char_boundary(end) {
@@ -446,8 +400,6 @@ fn within(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// Searchable metadata for either item. The table's own comment is kept here
-/// too, so its export carries it.
 fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, item_id: &str, path: &str) -> Value {
     let bounded = |text: &str| within(text, MAX_METADATA_BYTES).to_owned();
     let mut metadata = json!({"provider":warehouse.provider,"item_id":item_id,
@@ -462,8 +414,6 @@ fn change_metadata(warehouse: &Warehouse, table: &Table<'_>, item_id: &str, path
     metadata
 }
 
-/// Whether `host` is a subdomain of one of `suffixes`, each starting with a
-/// period: lowercase DNS labels, none empty or edged with a hyphen.
 pub(crate) fn host_under(host: &str, suffixes: &[&str]) -> bool {
     suffixes.iter().any(|suffix| {
         host.strip_suffix(suffix).is_some_and(|prefix| {
@@ -480,7 +430,6 @@ pub(crate) fn host_under(host: &str, suffixes: &[&str]) -> bool {
     })
 }
 
-/// Splits a "parent.schema" container whose parts each satisfy `valid`.
 pub(crate) fn split(container: &str, valid: impl Fn(&str) -> bool) -> Result<(&str, &str)> {
     container
         .split_once('.')
@@ -488,7 +437,6 @@ pub(crate) fn split(container: &str, valid: impl Fn(&str) -> bool) -> Result<(&s
         .ok_or(ConnectorError::Configuration)
 }
 
-/// The next page token a listing returned: absent, null or empty ends it.
 pub(crate) fn next_token(value: &Value) -> Result<Option<&Value>> {
     match value {
         Value::Null => Ok(None),

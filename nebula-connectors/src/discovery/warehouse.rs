@@ -1,16 +1,10 @@
-//! Warehouse pickers list catalogs or databases, then the schemas inside one,
-//! which are what a connection selects.
+//! Connections select schemas within a catalog or database.
 use super::{Error, Operation, Resource, Result, common::*};
 use serde_json::{Value, json};
 
-/// Schemas every catalog or database has, which describe the warehouse
-/// itself rather than data.
 const SYSTEM_SCHEMAS: [&str; 1] = ["information_schema"];
-/// Names asked for per Snowflake listing. A full listing continues from the
-/// last name it returned.
 const SNOWFLAKE_LIMIT: usize = 100;
 
-/// A Databricks catalog or schema name the adapter reads.
 fn databricks_name(value: &str) -> bool {
     (1..=255).contains(&value.len())
         && value
@@ -18,8 +12,6 @@ fn databricks_name(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
-/// A Snowflake database or schema name the adapter reads: an unquoted,
-/// uppercase identifier without `$`.
 fn snowflake_name(value: &str) -> bool {
     (1..=255).contains(&value.len())
         && !value.starts_with(|first: char| first.is_ascii_digit())
@@ -115,10 +107,7 @@ fn databricks(parent: &str, query: &str, value: &Value) -> Result<(Vec<Resource>
     Ok((items, next))
 }
 
-/// Snowflake lists an array of names. A listing from a name may or may not
-/// repeat that name's row, so a repeat is dropped, and a full listing
-/// continues from its last name. A database or schema whose name the adapter
-/// cannot read unquoted is listed but cannot be selected.
+/// Snowflake may repeat the `fromName` row at the start of the next page.
 fn snowflake(
     parent: &str,
     query: &str,

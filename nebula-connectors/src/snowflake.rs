@@ -1,10 +1,6 @@
-//! Managed Snowflake schema inventories: every table in a selected schema.
-//! A container names the schema, "DATABASE.SCHEMA"; the authority is the
-//! account locator and user name, "ACCOUNT/USER".
-//!
-//! The connection's configuration names the account host, which the broker
-//! sends every request to, and optionally the virtual warehouse that exports
-//! tables. Listing needs no warehouse; without one every table is described.
+//! Snowflake inventories use `DATABASE.SCHEMA` as the container and
+//! `ACCOUNT/USER` as the authority. The connection supplies the account host.
+//! Configure a warehouse to enable CSV exports.
 
 use std::collections::HashSet;
 
@@ -29,21 +25,15 @@ const WAREHOUSE: Warehouse = Warehouse {
     export: "snowflake-table-csv-v1",
 };
 const TABLE: &str = "application/vnd.snowflake.table";
-/// Account hosts, such as myorg-myaccount.snowflakecomputing.com or
-/// xy12345.us-east-2.aws.snowflakecomputing.com. The catalog's
-/// `host_patterns` allow exactly these.
+/// Keep these domains in sync with the catalog's `host_patterns`.
 const HOST_SUFFIXES: [&str; 1] = [".snowflakecomputing.com"];
-/// Tables asked for per listing. `fromName` may or may not repeat the table
-/// it names, so one more than a page is asked for, a repeat is dropped, and at
-/// most a page is read.
+/// Allow one extra row because Snowflake may repeat the `fromName` table.
 const SHOW_LIMIT: usize = PAGE_SIZE + 1;
 
 /// Managed Snowflake inventories of the tables in selected schemas.
 pub struct Snowflake;
 
-/// A database, schema or warehouse name as Snowflake stores an unquoted
-/// identifier: uppercase, so it resolves unquoted in a REST path, and free of
-/// `$`, so the broker can bind it through a template.
+/// REST paths use unquoted identifiers. Broker templates also exclude `$`.
 fn identifier(value: &str) -> bool {
     (1..=255).contains(&value.len())
         && !value.starts_with(|first: char| first.is_ascii_digit())
@@ -56,12 +46,10 @@ fn split(container: &str) -> Result<(&str, &str)> {
     warehouse::split(container, identifier)
 }
 
-/// An account host the broker may send this connection's requests to.
 pub(crate) fn account_host(host: &str) -> bool {
     warehouse::host_under(host, &HOST_SUFFIXES)
 }
 
-/// "ACCOUNT/USER": the account locator, then the user name.
 fn authority(value: &str) -> bool {
     value.split_once('/').is_some_and(|(account, user)| {
         (1..=64).contains(&account.len())
@@ -110,8 +98,7 @@ impl Connector for Snowflake {
                 managed: true,
                 permissions: false,
                 original_files: true,
-                // Listings report when a table was created, not when it last
-                // changed, so there is no modified time to filter by.
+                // Listings expose creation time but omit the last modification time.
                 supported_filters: ["container", "content_type", "created_at"]
                     .map(str::to_owned)
                     .into(),
@@ -218,14 +205,12 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
         .as_array()
         .filter(|tables| tables.len() <= SHOW_LIMIT)
         .ok_or(ConnectorError::Response)?;
-    // A listing from a name may begin with that name's table, already read.
     let unread = match listed.first() {
         Some(first) if !cursor.page.is_empty() && first["name"] == cursor.page.as_str() => {
             &listed[1..]
         }
         _ => &listed[..],
     };
-    // At most a page is read; a fifth table is listed again from the fourth.
     let tables = &unread[..unread.len().min(PAGE_SIZE)];
     let exports = context.config["warehouse"].is_string();
     let observed_at_ms = observed_now()?;
@@ -253,9 +238,8 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
                 export.max_bytes,
             )
             .await?;
-            // Snowflake cannot read a table as of an alteration, so the export
-            // stands only if no alteration landed while it ran. Otherwise the
-            // table fails this run and is exported again under its new time.
+            // Snowflake cannot pin the query to LAST_ALTERED. Discard the
+            // result if the table changed during export.
             if matches!(fetched, Fetched::Original(_)) {
                 fetched = match last_altered(context, &arguments).await? {
                     Some(again) if again == altered => fetched,
@@ -269,8 +253,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
             warehouse::table_events(context, &WAREHOUSE, &table, observed_at_ms, export).await?,
         );
     }
-    // A full listing, or one with a table left unread, continues from the
-    // last table read.
     let more = listed.len() == SHOW_LIMIT || unread.len() > tables.len();
     let next = match tables.last() {
         Some(last) if more => Some(last["name"].clone()).filter(Value::is_string),
@@ -292,15 +274,12 @@ fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<P
     })
 }
 
-/// A Snowflake REST `Table`, checked against the schema it was listed in.
-/// Snowflake has no table ID, so a table is known by its full name, and a
-/// renamed table is a new item.
+/// Snowflake listings identify tables by name, so a rename creates a new item.
 fn table<'a>(container: &'a str, database: &str, schema: &str, info: &Value) -> Result<Table<'a>> {
     let text = |field: &str| info[field].as_str().filter(|value| !value.is_empty());
     let name = text("name")
         .filter(|name| name.len() <= 255 && !name.chars().any(char::is_control))
         .ok_or(ConnectorError::Response)?;
-    // The listing names the schema in its path; each table is checked here.
     if text("database_name").is_some_and(|value| value != database)
         || text("schema_name").is_some_and(|value| value != schema)
     {
@@ -313,8 +292,7 @@ fn table<'a>(container: &'a str, database: &str, schema: &str, info: &Value) -> 
         "HYBRID" => ("Hybrid table", true),
         "ICEBERG" => ("Iceberg table", true),
         "IMMUTABLE" => ("Immutable table", true),
-        // An external table reads files in a stage, and an event table holds
-        // telemetry; neither is exported.
+        // External tables read staged files and event tables hold telemetry.
         "EXTERNAL" => ("External table", false),
         "EVENT" => ("Event table", false),
         _ => ("Table", false),
@@ -358,8 +336,6 @@ fn column(column: &Value) -> Column {
     }
 }
 
-/// A selected table's columns, when its listing left them out. A table this
-/// read cannot reach is described without them.
 async fn columns(
     context: &Context,
     database: &str,
@@ -369,7 +345,7 @@ async fn columns(
     if name.contains('"') {
         return Ok(vec![]);
     }
-    // Quoted, so a name stored in mixed case resolves as stored.
+    // Quoting preserves the case of mixed-case names.
     let arguments = json!({"database":database,"schema":schema,"table":format!("\"{name}\"")});
     match broker_read(context, "tables.get", arguments).await {
         Ok(response) => Ok(response.body["columns"]
@@ -387,10 +363,7 @@ async fn columns(
     }
 }
 
-/// When the table was last altered, which every insert, update and delete
-/// moves, so an export is read again when the table's data changes. It is
-/// read from the database's information schema, on the configured warehouse.
-/// A table this read cannot reach is described instead of exported.
+/// LAST_ALTERED tracks data changes that the table listing omits.
 async fn last_altered(context: &Context, arguments: &Value) -> Result<Option<String>> {
     let result = match broker_read(context, "tables.last_altered", arguments.clone()).await {
         Ok(response) => response.body,

@@ -1,10 +1,6 @@
-//! Managed Databricks schema inventories through Unity Catalog: every table
-//! and view in a selected schema. A container names the schema,
-//! "catalog.schema"; the authority is the user's numeric SCIM ID.
-//!
-//! The connection's configuration names the workspace host, which the broker
-//! sends every request to, and optionally the SQL warehouse that exports
-//! tables. Without a warehouse every table is described.
+//! Databricks inventories use `catalog.schema` as the container and the user's
+//! numeric SCIM ID as the authority. The connection supplies the workspace
+//! host and, for CSV exports, a SQL warehouse.
 
 use std::collections::HashSet;
 
@@ -30,8 +26,7 @@ const WAREHOUSE: Warehouse = Warehouse {
 };
 const TABLE: &str = "application/vnd.databricks.table";
 const VIEW: &str = "application/vnd.databricks.view";
-/// The hosts of Databricks workspaces on AWS, Azure and Google Cloud. The
-/// catalog's `host_patterns` allow exactly these.
+/// Keep these domains in sync with the catalog's `host_patterns`.
 const HOST_SUFFIXES: [&str; 3] = [
     ".cloud.databricks.com",
     ".azuredatabricks.net",
@@ -41,8 +36,6 @@ const HOST_SUFFIXES: [&str; 3] = [
 /// Managed Databricks inventories of the tables in selected schemas.
 pub struct Databricks;
 
-/// A Unity Catalog object name: at most 255 characters, without a period,
-/// space, slash or control character.
 fn object_name(value: &str) -> bool {
     (1..=255).contains(&value.chars().count())
         && !value
@@ -50,14 +43,11 @@ fn object_name(value: &str) -> bool {
             .any(|character| matches!(character, '.' | ' ' | '/') || character.is_control())
 }
 
-/// A selected schema names a catalog and schema that need no quoting, since
-/// the broker binds them through templates.
+/// The broker binds catalog and schema names without quoting them.
 fn split(container: &str) -> Result<(&str, &str)> {
     warehouse::split(container, plain_name)
 }
 
-/// A workspace host, such as dbc-1a2b3c4d-5e6f.cloud.databricks.com or
-/// adb-1234567890123456.7.azuredatabricks.net.
 pub(crate) fn workspace_host(host: &str) -> bool {
     warehouse::host_under(host, &HOST_SUFFIXES)
 }
@@ -66,8 +56,6 @@ fn warehouse_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-/// The configuration a connection stores: its workspace host and, to export
-/// tables, a SQL warehouse ID.
 fn config_schema() -> Value {
     json!({"type":"object","properties":{
         "workspace_host":{"type":"string","minLength":1,"maxLength":253},
@@ -224,8 +212,7 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
                 return Ok(None);
             };
             let revision = export.revision(&format!("delta:{version}"));
-            // The statement reads the version the revision names, so a commit
-            // during the export cannot change what is stored under it.
+            // Pin the read to this Delta version in case a commit lands during export.
             let mut arguments = arguments;
             arguments["version"] = version.into();
             let fetched = transfer_original(
@@ -255,7 +242,6 @@ fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<P
     })
 }
 
-/// A Unity Catalog `TableInfo`, checked against the schema it was listed in.
 fn table<'a>(
     container: &'a str,
     catalog: &str,
@@ -274,7 +260,6 @@ fn table<'a>(
     let (Some(table_name), Some(table_id)) = (table_name, table_id) else {
         return Err(ConnectorError::Response);
     };
-    // The listing names the schema in its query; each table is checked here.
     if !text("catalog_name").is_some_and(|value| value.eq_ignore_ascii_case(catalog))
         || !text("schema_name").is_some_and(|value| value.eq_ignore_ascii_case(schema))
     {
@@ -286,13 +271,11 @@ fn table<'a>(
         "EXTERNAL" => ("External table", TABLE, true),
         "MANAGED_SHALLOW_CLONE" | "EXTERNAL_SHALLOW_CLONE" => ("Shallow clone", TABLE, true),
         "STREAMING_TABLE" => ("Streaming table", TABLE, true),
-        // A materialized view cannot be read at a version, so an export could
-        // not be pinned to the version its revision names.
+        // Materialized views cannot be read at a pinned version.
         "MATERIALIZED_VIEW" => ("Materialized view", VIEW, false),
         "VIEW" => ("View", VIEW, false),
         "METRIC_VIEW" => ("Metric view", VIEW, false),
-        // A foreign table reads another database through federation, so an
-        // export would query that database.
+        // Exporting a foreign table would query the federated database.
         "FOREIGN" => ("Foreign table", TABLE, false),
         _ => ("Table", TABLE, false),
     };
@@ -339,11 +322,7 @@ fn table<'a>(
     })
 }
 
-/// The table's Delta version, which every commit raises, so an export is
-/// read again exactly when the table's data changes, and reads that version.
-/// Unity Catalog reports it only for one table at a time, in its Delta
-/// metadata. A table without one is described instead of exported, and so is
-/// one this read cannot reach.
+/// The listing omits the Delta version needed to pin the export.
 async fn delta_version(
     context: &Context,
     arguments: &Value,

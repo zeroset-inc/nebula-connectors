@@ -16,12 +16,10 @@ fn object(id: &str) -> String {
     format!("00000000-0000-0000-0000-{id:0>12}")
 }
 
-/// The object a table's CSV export is synced as, apart from its description.
 fn csv(id: &str) -> String {
     format!("{}/csv", object(id))
 }
 
-/// An item's observation outcome and reason, and its change's type.
 fn outcome(events: &[Value], object: &str) -> (String, String, String) {
     let item = of_object(events, object);
     assert_eq!(item.len(), 2, "{object}");
@@ -37,7 +35,6 @@ fn expect(outcome: &str, reason: &str, change: &str) -> (String, String, String)
     (outcome.into(), reason.into(), change.into())
 }
 
-/// A Unity Catalog `TableInfo` as the table listing returns it.
 fn table(id: &str, name: &str, table_type: &str) -> Value {
     json!({"name":name,"catalog_name":"main","schema_name":"sales",
         "full_name":format!("main.sales.{name}"),"table_type":table_type,"data_source_format":"DELTA",
@@ -48,7 +45,6 @@ fn table(id: &str, name: &str, table_type: &str) -> Value {
             {"name":"total","type_text":"decimal(10,2)","type_name":"DECIMAL","position":1,"nullable":true}]})
 }
 
-/// The table read with its Delta metadata, which names its version.
 fn delta(id: &str, version: &str) -> Value {
     json!({"table_id":object(id),
         "delta_runtime_properties_kvpairs":{"delta_runtime_properties":{
@@ -96,7 +92,7 @@ async fn databricks_describes_every_table_and_exports_only_what_the_engine_accep
             json!({"tables":[orders, table("2", "daily", "VIEW"), table("3", "ventes_été", "MANAGED"),
                 table("4", "summary", "MATERIALIZED_VIEW")],
                 "next_page_token":"p2"}),
-            // A name of 100 characters and 300 bytes, within the 255-character limit.
+            // The 255-character limit admits this 300-byte name.
             json!({"tables":[table("5", &"表".repeat(100), "MANAGED")]}),
         ],
         configured(),
@@ -118,9 +114,6 @@ async fn databricks_describes_every_table_and_exports_only_what_the_engine_accep
             listing(Some("p2"))
         ]
     );
-    // A view stores no data, a materialized view cannot be read at a version,
-    // and a name that needs quoting cannot be bound by the broker, so the
-    // engine is asked only about the orders table.
     let asked: Vec<Value> = server
         .eligibility_requests()
         .await
@@ -175,8 +168,6 @@ async fn databricks_describes_every_table_and_exports_only_what_the_engine_accep
     assert_eq!(quoted[1]["content"]["kind"], "text");
     assert!(quoted[1]["source"].get("url").is_none());
     assert_eq!(of_object(&events, &object("5"))[1]["type"], "upsert");
-    // The engine refused the orders export, so its own item is skipped, and
-    // nothing but the orders table has an export item.
     assert_eq!(
         outcome(&events, &csv("1")),
         expect("skipped", "table_import_required", "presence")
@@ -206,7 +197,6 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
             delta("3", "3"),
             delta("4", "5"),
             json!({"tables":[table("5", "parquet", "EXTERNAL")]}),
-            // A table that is not Delta has no version to follow.
             json!({"table_id":object("5")}),
         ],
         configured(),
@@ -215,7 +205,7 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
     server
         .transfer_for("main.sales.orders.csv", json!({"byte_length":5000}))
         .await;
-    // A service whose broker cannot export yet.
+    // Simulate a broker without CSV export support.
     server
         .transfer_for("main.sales.events.csv", json!({"status":422}))
         .await;
@@ -260,8 +250,6 @@ async fn databricks_exports_tables_the_engine_imports_and_describes_the_rest() {
             "byte_length":5000,"filename":"main.sales.orders.csv","media_type":"text/csv",
             "representation":"original"})
     );
-    // Every table keeps its description, whatever its export did, so no
-    // object ever changes kind.
     for id in ["1", "2", "3", "4", "5"] {
         let description = of_object(&events, &object(id));
         assert_eq!(description[0]["outcome"], "fetched", "{id}");
@@ -318,7 +306,7 @@ async fn an_export_is_read_again_only_when_its_delta_version_moves() {
 
 #[tokio::test]
 async fn databricks_without_a_warehouse_describes_every_table() {
-    // A comment of 1,200 bytes, over the batch's limit for a metadata string.
+    // The 1,200-byte comment exceeds the metadata limit.
     let mut orders = table("1", "orders", "MANAGED");
     orders["comment"] = "表".repeat(400).into();
     let server = start(

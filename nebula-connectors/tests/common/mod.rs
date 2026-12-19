@@ -125,7 +125,6 @@ impl Server {
         .unwrap()
     }
 
-    /// Sets the connection's provider configuration, `{}` until set.
     pub async fn configure(&self, config: Value) {
         self.state.lock().await.config = config;
     }
@@ -180,7 +179,6 @@ impl Server {
             .collect()
     }
 
-    /// The batches the service accepted, in order.
     pub async fn batches(&self) -> Vec<Value> {
         self.state.lock().await.batches.clone()
     }
