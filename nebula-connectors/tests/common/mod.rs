@@ -31,6 +31,7 @@ pub struct StateData {
     batches: Vec<Value>,
     run: Run,
     scope: Value,
+    config: Value,
 }
 
 /// A stand-in Nebula service. Each provider request takes the next reply; a
@@ -86,6 +87,7 @@ impl Server {
                 state: "running".into(),
             },
             scope,
+            config: json!({}),
         }));
         let base = "/v1/workspaces/workspace/collections/collection/connections/connection";
         let router = Router::new()
@@ -121,6 +123,10 @@ impl Server {
             "test-only-nebula-credential",
         )
         .unwrap()
+    }
+
+    pub async fn configure(&self, config: Value) {
+        self.state.lock().await.config = config;
     }
 
     /// Makes the run resume its scan from a stored checkpoint.
@@ -173,6 +179,10 @@ impl Server {
             .collect()
     }
 
+    pub async fn batches(&self) -> Vec<Value> {
+        self.state.lock().await.batches.clone()
+    }
+
     pub async fn eligibility_for(&self, filename: &str, decision: Value) {
         self.state
             .lock()
@@ -223,9 +233,10 @@ impl Server {
 }
 
 async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
+    let state = state.lock().await;
     Json(
         json!({"id":"connection","tenant_id":"tenant","workspace_id":"workspace","collection_id":"collection",
-        "provider":state.lock().await.provider,"authority":state.lock().await.authority,"config":{},"scope":state.lock().await.scope,
+        "provider":state.provider,"authority":state.authority,"config":state.config,"scope":state.scope,
         "scope_revision":1,"credential_revision":1,"authorization_revision":1,"fence":1,
         "mode":"hosted","credential_mode":"managed","state":"active","recurring":true}),
     )
@@ -351,4 +362,15 @@ pub fn of_object<'a>(events: &'a [Value], object: &str) -> Vec<&'a Value> {
         .iter()
         .filter(|e| e["source"]["object_id"] == object)
         .collect()
+}
+
+pub fn outcome<'a>(events: &'a [Value], object: &str) -> (&'a str, &'a str, &'a str) {
+    let item = of_object(events, object);
+    assert_eq!(item.len(), 2, "{object}");
+    let text = |i: usize, field: &str| {
+        item[i][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{object} missing {field}"))
+    };
+    (text(0, "outcome"), text(0, "reason"), text(1, "type"))
 }

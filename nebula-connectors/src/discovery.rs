@@ -11,6 +11,7 @@ mod google;
 mod microsoft;
 mod notion;
 mod slack;
+mod warehouse;
 
 // Largest response admitted by the reviewed setup catalogs.
 pub const MAX_BODY_BYTES: usize = 2 << 20;
@@ -205,6 +206,7 @@ fn plan(provider: &str, parent: &str, query: &str, next: &str) -> Result<Option<
         }
         "confluence" | "jira" => atlassian::plan(provider, parent, query, next),
         "box" | "dropbox" | "github" => files::plan(provider, parent, query, next),
+        "databricks" | "snowflake" => warehouse::plan(provider, parent, query, next),
         _ => Err(Error::Unavailable),
     }
 }
@@ -226,6 +228,9 @@ fn interpret(
         "confluence" | "jira" => atlassian::interpret(provider, parent, query, page_token, value),
         "box" | "dropbox" | "github" => {
             files::interpret(provider, parent, query, page_token, value)
+        }
+        "databricks" | "snowflake" => {
+            warehouse::interpret(provider, parent, query, page_token, value)
         }
         _ => Err(Error::Unavailable),
     }

@@ -1,0 +1,461 @@
+{
+ "version": 1,
+ "provider": "snowflake",
+ "revision": "snowflake-inventory-v1",
+ "operations": [
+  {
+   "id": "me.get",
+   "caller": "runner",
+   "method": "POST",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/statements",
+   "arguments": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH",
+    "Content-Type": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 65536,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "statements",
+     "cost": 1,
+     "capacity": 60,
+     "window_seconds": 60,
+     "concurrency": 2
+    }
+   ],
+   "body_template": {
+    "statement": "SELECT CURRENT_ACCOUNT(), CURRENT_USER()",
+    "timeout": 30
+   }
+  },
+  {
+   "id": "schemas.get",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/databases/{database}/schemas/{schema}",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     }
+    },
+    "required": [
+     "database",
+     "schema"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 65536,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "requests",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_template": "{database}.{schema}",
+   "resource_arguments": [
+    "database",
+    "schema"
+   ]
+  },
+  {
+   "id": "tables.list",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/databases/{database}/schemas/{schema}/tables",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "showLimit": {
+      "const": "5"
+     },
+     "fromName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+     }
+    },
+    "required": [
+     "database",
+     "schema",
+     "showLimit"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "showLimit": "showLimit",
+    "fromName": "fromName"
+   },
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 2097152,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "requests",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_template": "{database}.{schema}",
+   "resource_arguments": [
+    "database",
+    "schema"
+   ]
+  },
+  {
+   "id": "tables.get",
+   "caller": "runner",
+   "method": "GET",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/databases/{database}/schemas/{schema}/tables/{table}",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "table": {
+      "type": "string",
+      "pattern": "^\"[^\"]{1,255}\"$"
+     }
+    },
+    "required": [
+     "database",
+     "schema",
+     "table"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 2097152,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "requests",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ],
+   "container_template": "{database}.{schema}",
+   "resource_arguments": [
+    "database",
+    "schema",
+    "table"
+   ]
+  },
+  {
+   "id": "tables.last_altered",
+   "caller": "runner",
+   "method": "POST",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/statements",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "table": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     }
+    },
+    "required": [
+     "database",
+     "schema",
+     "table"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH",
+    "Content-Type": "application/json"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 65536,
+   "timeout_seconds": 30,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "statements",
+     "cost": 1,
+     "capacity": 60,
+     "window_seconds": 60,
+     "concurrency": 2
+    }
+   ],
+   "body_template": {
+    "statement": "SELECT LAST_ALTERED FROM \"{database}\".INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{schema}' AND TABLE_NAME = '{table}'",
+    "warehouse": "{config.warehouse}",
+    "timeout": 30
+   },
+   "container_template": "{database}.{schema}",
+   "resource_arguments": [
+    "database",
+    "schema",
+    "table"
+   ]
+  },
+  {
+   "id": "tables.export",
+   "caller": "runner",
+   "method": "POST",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/statements",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "schema": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "table": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+     }
+    },
+    "required": [
+     "database",
+     "schema",
+     "table"
+    ],
+    "additionalProperties": false
+   },
+   "query": {},
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH",
+    "Content-Type": "application/json"
+   },
+   "credential": "bearer",
+   "response": "statement_csv",
+   "max_response_bytes": 67108864,
+   "timeout_seconds": 60,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "statements",
+     "cost": 1,
+     "capacity": 60,
+     "window_seconds": 60,
+     "concurrency": 2
+    }
+   ],
+   "body_template": {
+    "statement": "SELECT * FROM \"{database}\".\"{schema}\".\"{table}\"",
+    "warehouse": "{config.warehouse}",
+    "timeout": 50
+   },
+   "container_template": "{database}.{schema}",
+   "resource_arguments": [
+    "database",
+    "schema",
+    "table"
+   ]
+  },
+  {
+   "id": "setup.databases.list",
+   "caller": "control",
+   "method": "GET",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/databases",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "showLimit": {
+      "const": "100"
+     },
+     "fromName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+     }
+    },
+    "required": [
+     "showLimit"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "showLimit": "showLimit",
+    "fromName": "fromName"
+   },
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 262144,
+   "timeout_seconds": 15,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "requests",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ]
+  },
+  {
+   "id": "setup.schemas.list",
+   "caller": "control",
+   "method": "GET",
+   "host": "{config.account_host}",
+   "host_patterns": [
+    "*.snowflakecomputing.com"
+   ],
+   "path": "/api/v2/databases/{database}/schemas",
+   "arguments": {
+    "type": "object",
+    "properties": {
+     "database": {
+      "type": "string",
+      "pattern": "^[A-Z_][A-Z0-9_]{0,254}$"
+     },
+     "showLimit": {
+      "const": "100"
+     },
+     "fromName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+     }
+    },
+    "required": [
+     "database",
+     "showLimit"
+    ],
+    "additionalProperties": false
+   },
+   "query": {
+    "showLimit": "showLimit",
+    "fromName": "fromName"
+   },
+   "headers": {
+    "Accept": "application/json",
+    "User-Agent": "nebula-connector",
+    "X-Snowflake-Authorization-Token-Type": "OAUTH"
+   },
+   "credential": "bearer",
+   "max_response_bytes": 262144,
+   "timeout_seconds": 15,
+   "quotas": [
+    {
+     "namespace": "snowflake",
+     "scope": "account",
+     "name": "requests",
+     "cost": 1,
+     "capacity": 300,
+     "window_seconds": 60,
+     "concurrency": 4
+    }
+   ]
+  }
+ ]
+}
