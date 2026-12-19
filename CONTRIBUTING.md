@@ -1,20 +1,24 @@
 # Develop a connector locally
 
-Run from the repository root with the pinned Rust toolchain. Once Cargo has
-the dependencies, fixture replay needs only a loopback socket.
+Run from the repository root with Go 1.27.3 or newer. The default command
+builds the bundled runner with the pinned Rust toolchain. External commands
+need only Go and their own runtime. Once dependencies are cached, fixture
+replay needs only a loopback socket.
 
 ## Replay an inventory
 
 ```sh
 examples=nebula-connectors/examples
 mkdir -p .nebula-dev
-cargo run --locked -p nebula-connectors --example replay -- "$examples/github.json"
+go run ./cmd/nebula-dev "$examples/github.json"
 ```
 
 Look for the "Fix login" upsert, `snapshot_complete` and a checkpoint.
 Change the expected page to "2" to see the actual request at step 2.
-The [test service](nebula-connectors/tests/common/mod.rs) validates batches
-and simulates eligibility and uploads. Replay times out after 30 seconds.
+The [Go tester](cmd/nebula-dev) checks [v1 batches](protocol), [scope](scope)
+and [catalog request plans](catalog). It simulates leases, eligibility and
+upload receipts. It does not persist or ingest data, enforce grants or charge
+quotas. Replay times out after 30 seconds once the runner is built.
 
 ## Run an external command
 
@@ -23,7 +27,7 @@ It inherits your environment and runs without a sandbox. Write logs to stderr.
 The harness discards child stdout and prints the result from the service.
 
 ```sh
-cargo run --locked -p nebula-connectors --example replay -- "$examples/github.json" -- python3 "$examples/external.py"
+go run ./cmd/nebula-dev "$examples/github.json" -- python3 "$examples/external.py"
 ```
 
 Follow [external.py](nebula-connectors/examples/external.py) for the HTTP calls.
@@ -34,15 +38,15 @@ in sequence, each ending with a checkpoint. Seal a full scan with
 resume the supplied cursor and POST the fence and next sequence to `/complete`.
 Exit zero after the service seals the run.
 
-Offline fixtures can name any provider without registration. Live commands use
+Offline fixtures for unregistered providers check scripted requests without a catalog. Live commands use
 `--exec COMMAND [ARGS...]` as the final option and require a provider catalog.
 Production deployment is separate.
 
 ## Continue a change feed
 
 ```sh
-cargo run --locked -p nebula-connectors --example replay -- "$examples/dropbox.json" > .nebula-dev/full.json
-cargo run --locked -p nebula-connectors --example replay -- "$examples/changes.json" --incremental .nebula-dev/full.json
+go run ./cmd/nebula-dev "$examples/dropbox.json" > .nebula-dev/full.json
+go run ./cmd/nebula-dev "$examples/changes.json" --incremental .nebula-dev/full.json
 ```
 
 Use the same connection and a separate output file to preserve the input checkpoint.
@@ -50,14 +54,14 @@ Use the same connection and a separate output file to preserve the input checkpo
 ## Run against a test account
 
 Use a trusted checkout, a POSIX terminal and a small test container.
-Install `requirements-ci.txt` in a virtual environment. Run
+Use Python 3 to run
 `live.py PROVIDER AUTHORITY CONTAINER [CONTAINER ...]` and enter a short-lived,
 read-only bearer token at the prompt. Omit `--save` to skip capture.
 
 ```sh
 umask 077
 python3 "$examples/live.py" notion "$WORKSPACE_ID" "$PAGE_ID" --save .nebula-dev/page.json
-cargo run --locked -p nebula-connectors --example replay -- .nebula-dev/page.json
+go run ./cmd/nebula-dev .nebula-dev/page.json
 ```
 
 | Provider | Authority | Container |
@@ -76,14 +80,17 @@ cargo run --locked -p nebula-connectors --example replay -- .nebula-dev/page.jso
 | slack | Team ID | Channel ID |
 | teams | Entra object ID | `teamID~channelID` |
 
-Live mode runs full inventories for up to ten minutes. HTTP errors stop the run.
+Go validates and builds each request. Python checks the destination, adds
+the bearer and records replies. The connector receives only the local bearer.
+Live mode runs full inventories for up to ten minutes. Operations requiring a
+service-held cursor are available only with scripted replies. HTTP errors stop the run.
 Original downloads retain only size and digest. Output and captures can contain
 private text, links and cursors. Use a new file under `.nebula-dev/` for each
 capture. Never commit captures, tokens or customer data.
 
 ## Add a bundled Rust adapter
 
-Implement `Connector`, register it in [registry.rs](nebula-connectors/src/bin/runner/registry.rs)
+Implement `Connector`, register it in [runner.rs](nebula-connectors/src/bin/runner.rs)
 and update the runner list and usage. Add a catalog, approved hosts in
 `live.py` and a synthetic inventory in `test_live.py`.
 
@@ -95,5 +102,5 @@ Run the [workspace checks](README.md#conformance) plus the following checks.
 
 ```sh
 python3 -m unittest discover -s nebula-connectors/examples -v
-cargo test --locked -p nebula-connectors --example replay
+go test -mod=readonly ./...
 ```

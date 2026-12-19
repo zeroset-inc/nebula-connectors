@@ -11,7 +11,7 @@ import live
 
 EXAMPLE = Path(__file__).with_name("external.py")
 FIXTURE = EXAMPLE.with_name("github.json")
-REPLAY = ["cargo", "run", "--locked", "-q", "-p", "nebula-connectors", "--example", "replay", "--"]
+REPLAY = ["go", "run", "./cmd/nebula-dev"]
 
 
 @unittest.skipUnless(os.name == "posix", "external launcher requires Unix")

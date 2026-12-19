@@ -1,7 +1,7 @@
 # Nebula connectors
 
 Apache-2.0 connector protocol, Rust SDK, provider adapters and shared control runtime.
-The local harness accepts HTTP connectors in any language. The bundled runner
+The local Go harness accepts HTTP connectors in any language. The bundled runner
 uses Rust adapters. The JSON Schema and shared fixtures define the wire contract.
 
 This is a foundation preview. The Slack adapter supports selected-channel inventories;
@@ -16,10 +16,10 @@ configuration and cursor versions evolve independently.
 
 ## Run a connector locally
 
-From the repository root, run the GitHub adapter against synthetic issues:
+With Go 1.27.3+ and the pinned Rust toolchain, run from the repository root.
 
 ```sh
-cargo run --locked -p nebula-connectors --example replay -- nebula-connectors/examples/github.json
+go run ./cmd/nebula-dev nebula-connectors/examples/github.json
 ```
 
 This runs the SDK and adapter with a loopback service. No provider account or

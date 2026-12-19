@@ -11,10 +11,8 @@ import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-
-from jsonschema import Draft202012Validator
 
 POLICIES = Path(__file__).resolve().parents[1] / "policies"
 HOSTS = {
@@ -31,14 +29,6 @@ HOSTS = {
 }
 
 
-def catalog(provider):
-    path = POLICIES / (provider.replace("_", "-") + "-v1.json")
-    policy = json.loads(path.read_text())
-    if policy["provider"] != provider:
-        raise ValueError("wrong provider catalog")
-    return {op["id"]: op for op in policy["operations"] if op["caller"] == "runner"}
-
-
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -53,7 +43,7 @@ def download(request, op, limit):
             raise
         location = error.headers.get("Location", "")
         url = urlsplit(location)
-        hosts = op.get("redirect_hosts", [])
+        hosts = op.get("redirect_hosts") or []
         host = url.hostname or ""
         if (url.scheme != "https" or url.username is not None or url.port not in (None, 443)
                 or not any(host.endswith(h[1:]) if h.startswith("*.") else host == h for h in hosts)):
@@ -64,25 +54,15 @@ def download(request, op, limit):
         return response.read(limit + 1)
 
 
-def fetch(provider, token, op, request):
-    args = request["arguments"]
-    if (op["host"] not in HOSTS[provider] or op["method"] not in ("GET", "POST")
-            or op["credential"] != "bearer" or op["caller"] != "runner"
-            or not op["path"].startswith("/") or not Draft202012Validator(op["arguments"]).is_valid(args)):
-        raise ValueError("request outside the runner catalog")
-    path = op["path"].format_map({k: quote(v, safe="") for k, v in args.items()})
-    if any(part in (".", "..") for part in path.split("/")):
-        raise ValueError("invalid path")
-    query = {k: args[v] for k, v in op["query"].items() if v in args}
-    query.update({k: v.format_map(args) for k, v in op.get("query_templates", {}).items()})
-    url = "https://" + op["host"] + path + ("?" + urlencode(query) if query else "")
-    body = None
-    if "body_template" in op:
-        body = json.dumps({k: v.format_map(args) if isinstance(v, str) else v
-                           for k, v in op["body_template"].items()}).encode()
-    req = Request(url, data=body, headers=op.get("headers", {}), method=op["method"])
+def fetch(provider, token, op):
+    url = urlsplit(op["url"])
+    if (url.scheme != "https" or url.netloc not in HOSTS[provider]
+            or op["method"] not in ("GET", "POST")):
+        raise ValueError("unexpected provider destination")
+    body = op["body"].encode() if op["body"] is not None else None
+    req = Request(op["url"], data=body, headers=op["headers"], method=op["method"])
     req.add_unredirected_header("Authorization", "Bearer " + token)
-    limit = min(op["max_response_bytes"], request.get("max_response_bytes", op["max_response_bytes"]))
+    limit = op["max_response_bytes"]
     data = download(req, op, limit)
     if len(data) > limit:
         return {"provider_status": 200, "code": "response_limit"}
@@ -106,12 +86,10 @@ def timed_out(signum, frame):
 
 def run(scenario, token, external=None):
     provider = scenario["provider"]
-    operations = catalog(provider)
-    command = ["cargo", "run", "--locked", "-q", "-p", "nebula-connectors",
-               "--example", "replay", "--", "--pipe"]
+    command = ["go", "run", "./cmd/nebula-dev", "--pipe"]
     if external:
         command.extend(["--", *external])
-    # Own the run file directory even if a provider error interrupts the Rust launcher.
+    # Own the run file directory even if a provider error interrupts the Go launcher.
     with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
         command, text=True, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         env=dict(os.environ, TMPDIR=directory), start_new_session=True,
@@ -131,8 +109,8 @@ def run(scenario, token, external=None):
                 request = message["request"]
                 name = request["operation"]
                 print(name, file=sys.stderr)
-                op = operations[name]
-                reply = fetch(provider, token, op, request)
+                op = message["plan"]
+                reply = fetch(provider, token, op)
                 if op.get("response") == "file":
                     scenario.setdefault("transfers", {}).setdefault(request["filename"], []).append(reply)
                 else:

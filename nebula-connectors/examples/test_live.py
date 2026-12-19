@@ -52,8 +52,7 @@ class LiveTests(unittest.TestCase):
                     json.dump(scenario, fixture)
                     fixture.flush()
                     replay = subprocess.check_output([
-                        "cargo", "run", "--locked", "-q", "-p", "nebula-connectors",
-                        "--example", "replay", "--", fixture.name,
+                        "go", "run", "./cmd/nebula-dev", fixture.name,
                     ])
                 self.assertEqual(json.loads(replay)["checkpoint"], result["checkpoint"])
 
@@ -79,23 +78,21 @@ class LiveTests(unittest.TestCase):
 
     @patch("live.download", return_value=b"hello")
     def test_file_and_text(self, download):
-        ops = live.catalog("onedrive")
-        request = {"arguments": {"file": "F1"}, "max_response_bytes": 8}
-        self.assertEqual(live.fetch("onedrive", "test", ops["items.content"], request), "hello")
-        receipt = live.fetch("onedrive", "test", ops["items.original"], request)
+        op = {"url": "https://graph.microsoft.com/file", "method": "GET", "headers": {},
+              "body": None, "response": "text", "max_response_bytes": 8}
+        self.assertEqual(live.fetch("onedrive", "test", op), "hello")
+        receipt = live.fetch("onedrive", "test", dict(op, response="file"))
         self.assertEqual(receipt, {"byte_length": 5, "sha256": hashlib.sha256(b"hello").hexdigest()})
         self.assertEqual(download.call_args.args[-1], 8)
-        request["max_response_bytes"] = 4
-        for name in ("items.original", "items.content"):
-            self.assertEqual(live.fetch("onedrive", "test", ops[name], request)["code"], "response_limit")
+        op["max_response_bytes"] = 4
+        for kind in ("file", "text"):
+            self.assertEqual(live.fetch("onedrive", "test", dict(op, response=kind))["code"], "response_limit")
         download.return_value = b"\xff"
-        self.assertEqual(live.fetch("onedrive", "test", ops["items.content"], request)["code"], "invalid_response")
+        self.assertEqual(live.fetch("onedrive", "test", op)["code"], "invalid_response")
 
     @patch("live.download")
-    def test_rejects_invalid_arguments_and_hosts_before_io(self, download):
-        op = live.catalog("github")["user.get"]
-        with self.assertRaises(ValueError):
-            live.fetch("github", "test", op, {"arguments": {"extra": "x"}})
-        with self.assertRaises(ValueError):
-            live.fetch("github", "test", dict(op, host="example.com"), {"arguments": {}})
+    def test_rejects_invalid_hosts_before_io(self, download):
+        for url in ("https://example.com", "http://api.github.com", "https://api.github.com@example.com"):
+            with self.assertRaises(ValueError):
+                live.fetch("github", "test", {"url": url})
         download.assert_not_called()

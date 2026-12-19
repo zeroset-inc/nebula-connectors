@@ -10,10 +10,8 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{Request, State},
-    http::{StatusCode, header::AUTHORIZATION},
-    middleware::{Next, from_fn_with_state},
+    extract::State,
+    http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
 };
@@ -22,13 +20,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub struct StateData {
-    provider: String,
-    authority: String,
-    config: Value,
-    recurring: bool,
-    live: bool,
-    inventory: Option<bool>,
-    started: bool,
+    provider: &'static str,
+    authority: &'static str,
     replies: VecDeque<Value>,
     requests: Vec<Value>,
     eligibility: HashMap<String, Value>,
@@ -46,7 +39,6 @@ pub struct StateData {
 /// by filename, and stores a 1 KiB original unless told otherwise.
 pub struct Server {
     address: std::net::SocketAddr,
-    bearer: String,
     pub state: Arc<Mutex<StateData>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -58,25 +50,20 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub async fn start(connector: &str, replies: Vec<Value>, scope: Value) -> Self {
+    pub async fn start(connector: &'static str, replies: Vec<Value>, scope: Value) -> Self {
         Self::start_as(connector, "1077", replies, scope).await
     }
 
     /// Starts the service for a connection signed in as `authority`.
     pub async fn start_as(
-        connector: &str,
-        authority: &str,
+        connector: &'static str,
+        authority: &'static str,
         replies: Vec<Value>,
         scope: Value,
     ) -> Self {
         let state = Arc::new(Mutex::new(StateData {
-            provider: connector.into(),
-            authority: authority.into(),
-            config: json!({}),
-            recurring: true,
-            live: false,
-            inventory: None,
-            started: false,
+            provider: connector,
+            authority,
             replies: replies.into(),
             requests: vec![],
             eligibility: HashMap::new(),
@@ -101,12 +88,9 @@ impl Server {
             scope,
         }));
         let base = "/v1/workspaces/workspace/collections/collection/connections/connection";
-        let bearer = uuid::Uuid::new_v4().to_string();
-        let auth = from_fn_with_state(format!("Bearer {bearer}"), authorize);
         let router = Router::new()
             .route(base, get(connection))
             .route(&format!("{base}/runs"), post(begin))
-            .route(&format!("{base}/runs/run/renew"), post(renew))
             .route(&format!("{base}/runs/run/requests"), post(provider))
             .route(
                 &format!("{base}/runs/run/source-eligibility"),
@@ -115,7 +99,6 @@ impl Server {
             .route(&format!("{base}/runs/run/transfers"), post(transfer))
             .route(&format!("{base}/runs/run/batches"), post(accept))
             .route(&format!("{base}/runs/run/complete"), post(complete))
-            .layer(auth)
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -124,43 +107,18 @@ impl Server {
         });
         Self {
             address,
-            bearer,
             state,
             task,
         }
     }
 
-    pub async fn configure(&self, config: Value, recurring: bool, live: bool) {
-        let mut state = self.state.lock().await;
-        state.config = config;
-        state.recurring = recurring;
-        state.live = live;
-    }
-
-    pub async fn launch_config(&self, inventory: bool) -> Value {
-        self.state.lock().await.inventory = Some(inventory);
-        json!({
-            "endpoint":format!("http://{}", self.address),
-            "workspace_id":"workspace", "collection_id":"collection", "connection_id":"connection",
-            "run_id":"run", "scan_id":"scan", "complete_inventory":inventory, "bearer":self.bearer
-        })
-    }
-
-    pub async fn finished(&self) -> Result<Run, String> {
-        let state = self.state.lock().await;
-        if state.run.state != "sealed" || state.batches.is_empty() {
-            return Err("connector exited without sealing a checkpointed run".into());
-        }
-        Ok(state.run.clone())
-    }
-
-    pub fn client(&self) -> Client {
+    fn client(&self) -> Client {
         Client::new(
             &format!("http://{}", self.address),
             "workspace",
             "collection",
             "connection",
-            &self.bearer,
+            "test-only-nebula-credential",
         )
         .unwrap()
     }
@@ -264,48 +222,17 @@ impl Server {
     }
 }
 
-async fn authorize(
-    State(expected): State<String>,
-    request: Request,
-    next: Next,
-) -> axum::response::Response {
-    let header = request.headers().get(AUTHORIZATION);
-    if header.map(|value| value.as_bytes()) != Some(expected.as_bytes()) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    next.run(request).await
-}
-
 async fn connection(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
-    let state = state.lock().await;
     Json(
         json!({"id":"connection","tenant_id":"tenant","workspace_id":"workspace","collection_id":"collection",
-        "provider":state.provider,"authority":state.authority,"config":state.config,"scope":state.scope,
+        "provider":state.lock().await.provider,"authority":state.lock().await.authority,"config":{},"scope":state.lock().await.scope,
         "scope_revision":1,"credential_revision":1,"authorization_revision":1,"fence":1,
-        "mode":"hosted","credential_mode":"managed","state":"active","recurring":state.recurring}),
+        "mode":"hosted","credential_mode":"managed","state":"active","recurring":true}),
     )
 }
 
-async fn begin(
-    State(state): State<Arc<Mutex<StateData>>>,
-    Json(request): Json<Value>,
-) -> Result<Json<Run>, StatusCode> {
-    let mut state = state.lock().await;
-    if request["id"] != state.run.id
-        || request["scan_id"] != state.run.scan_id
-        || request["complete_inventory"].as_bool().is_none()
-        || state
-            .inventory
-            .is_some_and(|mode| request["complete_inventory"] != mode)
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    state.started = true;
-    Ok(Json(state.run.clone()))
-}
-
-async fn renew() -> Json<Value> {
-    Json(json!({"lease_until":"2099-01-01T00:00:00Z","lease_remaining_ms":120000}))
+async fn begin(State(state): State<Arc<Mutex<StateData>>>) -> Json<Run> {
+    Json(state.lock().await.run.clone())
 }
 
 async fn eligibility(
@@ -313,35 +240,14 @@ async fn eligibility(
     Json(request): Json<Value>,
 ) -> Json<Value> {
     let mut state = state.lock().await;
-    if !request["filename"].is_string() {
-        return Json(Value::Null);
-    }
     state.eligibility_requests.push(request.clone());
-    let limit = if state.live { 64 << 20 } else { 196608 };
     Json(
         state
             .eligibility
             .get(request["filename"].as_str().unwrap())
             .cloned()
-            .unwrap_or_else(|| json!({"eligible":true,"max_bytes":limit,"reason":null})),
+            .unwrap_or_else(|| json!({"eligible":true,"max_bytes":196608,"reason":null})),
     )
-}
-
-// Lock stdin across each exchange, independently of lease and run state.
-async fn exchange(request: &Value) -> Option<Value> {
-    let message = json!({"request":request});
-    tokio::task::spawn_blocking(move || {
-        use std::io::{self, BufRead, Write};
-
-        let mut input = io::stdin().lock();
-        writeln!(io::stdout(), "{message}").ok()?;
-        io::stdout().flush().ok()?;
-        let mut line = String::new();
-        input.read_line(&mut line).ok()?;
-        serde_json::from_str(&line).ok()
-    })
-    .await
-    .ok()?
 }
 
 async fn provider(
@@ -349,23 +255,8 @@ async fn provider(
     Json(request): Json<Value>,
 ) -> axum::response::Response {
     let mut state = state.lock().await;
-    if !state.started
-        || state.run.state != "running"
-        || request["fence"] != state.run.fence
-        || !request["operation"].is_string()
-        || !request["arguments"].is_object()
-        || !request["id"].is_string()
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     state.requests.push(request.clone());
-    let reply = if state.live {
-        drop(state);
-        exchange(&request).await
-    } else {
-        state.replies.pop_front()
-    };
-    let Some(body) = reply else {
+    let Some(body) = state.replies.pop_front() else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     if let Some(status) = body["provider_status"].as_u64() {
@@ -379,13 +270,9 @@ async fn provider(
         )
             .into_response();
     }
-    let length = match &body {
-        Value::String(text) => text.len(),
-        _ => serde_json::to_vec(&body).unwrap().len(),
-    };
     Json(
         json!({"attempt_id":request["id"],"status":200,"sha256":"0".repeat(64),
-        "byte_length":length,"body":body}),
+        "byte_length":serde_json::to_vec(&body).unwrap().len(),"body":body}),
     )
     .into_response()
 }
@@ -395,24 +282,8 @@ async fn transfer(
     Json(request): Json<Value>,
 ) -> axum::response::Response {
     let mut state = state.lock().await;
-    if !request["filename"].is_string() || !request["object_id"].is_string() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     state.transfer_requests.push(request.clone());
-    let reply = if state.live {
-        drop(state);
-        let Some(reply) = exchange(&request).await else {
-            return StatusCode::BAD_GATEWAY.into_response();
-        };
-        reply
-    } else {
-        transfer_reply(&mut state, &request)
-    };
-    transfer_response(request, reply)
-}
-
-fn transfer_reply(state: &mut StateData, request: &Value) -> Value {
-    match state
+    let reply = match state
         .transfers
         .get_mut(request["filename"].as_str().unwrap())
     {
@@ -420,10 +291,7 @@ fn transfer_reply(state: &mut StateData, request: &Value) -> Value {
         Some(Value::Array(replies)) => replies.first().cloned().unwrap_or_default(),
         Some(reply) => reply.clone(),
         None => Value::Null,
-    }
-}
-
-fn transfer_response(request: Value, reply: Value) -> axum::response::Response {
+    };
     if let Some(status) = reply["status"].as_u64() {
         let status = StatusCode::from_u16(status as u16).unwrap();
         return match reply["retry_after"].as_u64() {
@@ -450,48 +318,22 @@ fn transfer_response(request: Value, reply: Value) -> axum::response::Response {
     }
     Json(json!({"attempt_id":request["id"],
         "upload_id":format!("upload-{}", request["object_id"].as_str().unwrap()),
-        "sha256":reply["sha256"].as_str().unwrap_or(&"a".repeat(64)),"byte_length":reply["byte_length"].as_u64().unwrap_or(1024)}))
+        "sha256":"a".repeat(64),"byte_length":reply["byte_length"].as_u64().unwrap_or(1024)}))
     .into_response()
 }
 
 async fn accept(
     State(state): State<Arc<Mutex<StateData>>>,
-    bytes: Bytes,
+    Json(batch): Json<Value>,
 ) -> axum::response::Response {
-    let Ok(validated) = ValidatedBatch::parse(&bytes) else {
+    if ValidatedBatch::parse(&serde_json::to_vec(&batch).unwrap()).is_err() {
         return StatusCode::BAD_REQUEST.into_response();
-    };
-    let batch: Value = serde_json::from_slice(validated.bytes()).unwrap();
+    }
     let mut state = state.lock().await;
     let events = batch["events"].as_array().unwrap();
-    let Some((checkpoint, changes)) = events.split_last() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    if !state.started
-        || state.run.state != "running"
-        || batch["fence"] != state.run.fence
-        || batch["sequence"] != state.run.next_sequence
-        || checkpoint["type"] != "checkpoint"
-        || changes.iter().any(|event| event["type"] == "checkpoint")
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let mut sealed = false;
-    for (index, event) in changes.iter().enumerate() {
-        if event["type"] == "snapshot_complete" {
-            if state.inventory == Some(false)
-                || index + 1 != changes.len()
-                || event["scan_id"] != state.run.scan_id
-                || event["scope_revision"] != state.run.scope_revision
-            {
-                return StatusCode::BAD_REQUEST.into_response();
-            }
-            sealed = true;
-        }
-    }
-    state.run.cursor = checkpoint["cursor"].clone();
+    state.run.cursor = events.last().unwrap()["cursor"].clone();
     state.run.next_sequence += 1;
-    if sealed {
+    if events.iter().any(|e| e["type"] == "snapshot_complete") {
         state.run.state = "sealed".into();
     }
     state.batches.push(batch.clone());
@@ -499,21 +341,9 @@ async fn accept(
         "sha256":"0".repeat(64),"changes":events.iter().filter_map(|e|e.get("change_id")).collect::<Vec<_>>()})).into_response()
 }
 
-async fn complete(
-    State(state): State<Arc<Mutex<StateData>>>,
-    Json(request): Json<Value>,
-) -> Result<Json<Value>, StatusCode> {
-    let mut state = state.lock().await;
-    if state.inventory == Some(true)
-        || state.run.state != "running"
-        || state.batches.is_empty()
-        || request["fence"] != state.run.fence
-        || request["next_sequence"] != state.run.next_sequence
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    state.run.state = "sealed".into();
-    Ok(Json(json!({"state":"sealed"})))
+async fn complete(State(state): State<Arc<Mutex<StateData>>>) -> Json<Value> {
+    state.lock().await.run.state = "sealed".into();
+    Json(json!({"state":"sealed"}))
 }
 
 pub fn of_object<'a>(events: &'a [Value], object: &str) -> Vec<&'a Value> {
