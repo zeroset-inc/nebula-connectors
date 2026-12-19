@@ -32,6 +32,29 @@ class PublicDependencyBoundary(unittest.TestCase):
                 (root / "nebula-connector-sdk/Cargo.toml").write_text(manifest + suffix)
                 self.assertTrue(POLICY.check(root))
 
+    def test_go_module_accepts_only_reviewed_modules_and_no_overrides(self):
+        go_mod = (ROOT / "go.mod").read_text()
+        go_sum = (ROOT / "go.sum").read_text()
+        for name, (mod, checksums, nested) in {
+            "new direct module": (go_mod + "require example.com/dep v1.0.0\n", go_sum, False),
+            "transitive pin promoted to direct": (go_mod.replace(" // indirect", ""), go_sum, False),
+            "changed pin": (go_mod.replace("v6.0.3", "v6.0.2"), go_sum, False),
+            "replacement": (go_mod + "replace example.com/dep => ../private\n", go_sum, False),
+            "unreviewed checksum": (go_mod, go_sum + "example.com/dep v1.0.0 h1:x=\n", False),
+            "nested module": (go_mod, go_sum, True),
+        }.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "go.mod").write_text(go_mod)
+                (root / "go.sum").write_text(go_sum)
+                self.assertEqual(POLICY.go_errors(root), [])
+                (root / "go.mod").write_text(mod)
+                (root / "go.sum").write_text(checksums)
+                if nested:
+                    (root / "tools").mkdir()
+                    (root / "tools/go.mod").write_text("module example.com/tools\n")
+                self.assertTrue(POLICY.go_errors(root))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,47 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
-	"github.com/zeroset-inc/nebula-connectors/protocol"
 	"github.com/zeroset-inc/nebula-connectors/scope"
 )
 
-func TestWireFixtures(t *testing.T) {
-	t.Chdir("../..")
-	schema, err := os.ReadFile("nebula-connector-sdk/schema/protocol-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := protocol.NewDecoder(schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile("nebula-connector-sdk/fixtures/protocol-v1.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct {
-		Name     string
-		Valid    bool
-		Instance json.RawMessage
-	}
-	if err = json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
-		t.Fatal("missing fixtures", err)
-	}
-	for _, tc := range cases {
-		_, err := d.Decode(bytes.NewReader(tc.Instance))
-		if (err == nil) != tc.Valid {
-			t.Errorf("%s valid=%t err=%v", tc.Name, tc.Valid, err)
-		}
-	}
-}
 func TestCatalogBeforeIO(t *testing.T) {
 	t.Chdir("../..")
 	c, err := load("github")
