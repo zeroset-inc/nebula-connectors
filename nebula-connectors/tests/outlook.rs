@@ -26,21 +26,15 @@ fn messages(count: usize, body: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A body whose JSON encoding is twice its length, the most a message's text
-/// may take in a batch.
+/// Escaping each quote doubles the body size in JSON.
 fn largest_body() -> String {
     "\"".repeat(MAX_TEXT_BYTES)
 }
 
-/// Graph behind the broker for one mail folder. It lists the folder in order
-/// by `$skip` and `$top` as the catalog's `messages.list` permits, and fails
-/// a page with bodies that is over the catalog's response limit, or that
-/// holds a message Graph cannot render, as the broker would: a Graph server
-/// error and a throttled request may be retried, an oversized response not.
+/// The stub treats `$skip` as an array offset even when `$top` changes.
 struct Mailbox {
     messages: Vec<Value>,
     unrenderable: Vec<&'static str>,
-    /// The status Graph refuses every listing with, as a quota limit.
     throttled: Option<u64>,
     refusals: Arc<AtomicUsize>,
     rule: Value,
@@ -241,8 +235,7 @@ async fn messages_at_the_size_caps_leave_one_listing_in_batches_that_fit() {
 
 #[tokio::test]
 async fn a_page_over_the_response_limit_is_read_in_smaller_pages() {
-    // Bodies just over the text cap are observed without their text, which
-    // keeps 3 MiB of listing quick to check.
+    // Oversized bodies exercise the listing limit without filling the batch.
     let folder = messages(30, &"x".repeat(MAX_TEXT_BYTES + 4096));
     let server = inbox(Mailbox::new(folder.clone())).await;
 
@@ -326,8 +319,7 @@ async fn a_message_graph_cannot_render_is_observed_as_failed_and_the_rest_are_re
         (failed[0]["outcome"].as_str(), failed[0]["reason"].as_str()),
         (Some("failed"), Some("fetch_failed"))
     );
-    // Five sizes above one are asked once each; the message alone is asked
-    // three times, a second apart and then two, before it is given up.
+    // Five shrinking pages and three attempts at the single message.
     assert_eq!(refusals.load(Ordering::Relaxed), 8);
 }
 
@@ -385,8 +377,6 @@ async fn mid_sized_messages_fill_one_batch_a_page_after_the_first() {
         let id = message["id"].as_str().unwrap();
         assert_eq!(upserts(&events, id), 1, "{id}");
     }
-    // The first page of 48 does not fit one batch and is listed twice. Every
-    // later page asks for what one batch held, and is listed once.
     let operations = server.operations().await;
     let pages: Vec<(&str, Option<&str>)> = operations
         .iter()
@@ -446,7 +436,6 @@ async fn a_message_deleted_between_the_batches_of_one_page_costs_no_other_messag
         .await;
 
     assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
-    // The first batch ends at AAMk3=, fourth in the first listing and third in
-    // the second.
+    // Deleting the first message moves the resume ID from fourth to third.
     assert_eq!(upserts(&server.events().await, "AAMk4="), 1);
 }

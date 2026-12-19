@@ -15,15 +15,12 @@ use crate::{
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
-/// Messages asked for in one listing. Each costs two events, and the runner
-/// keeps two of a batch's events for itself.
+/// The runner reserves two events for the snapshot marker and checkpoint.
 const PAGE_SIZE: usize = 48;
 const _: () = assert!(PAGE_SIZE * 2 <= ProtocolLimits::V1.max_batch_events - 2);
-/// Encoded events one page may hold: the runner's batch less its largest
-/// checkpoint and its envelope.
+/// Reserve 1 KiB beyond the cursor for the batch and checkpoint envelopes.
 const PAGE_EVENT_BYTES: usize = MAX_BATCH_BYTES - MAX_CURSOR_BYTES - 1024;
-/// What a listing is sized to return: half the catalog's response limit,
-/// which leaves room for a page whose messages are larger than the last one's.
+/// Target half the response limit because message sizes vary between pages.
 const LISTING_TARGET_BYTES: usize = 1 << 20;
 const MAX_TEXT_BYTES: usize = 96 << 10;
 const MAX_ENCODED_TEXT: usize = 200 << 10;
@@ -36,8 +33,7 @@ const FIELDS_WITHOUT_BODY: &str =
 
 /// Managed Outlook mail folder inventories: every message in a selected
 /// folder, as its plain text body behind its subject, sender, recipients and
-/// date. Bodies arrive in the folder listing, so a message costs no request
-/// of its own. Attachments are not read until file transfer exists.
+/// date. The adapter reads bodies from folder listings and skips attachments.
 pub struct Outlook;
 
 impl Connector for Outlook {
@@ -126,9 +122,7 @@ impl Connector for Outlook {
     }
 }
 
-/// Where a scan stands: the folder, Graph's page within it, how many messages
-/// to ask that page for when fewer than a full page fit, and the last message
-/// of that page an accepted batch already holds.
+/// A Graph page can span batches. `after` identifies the last accepted message.
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Position {
@@ -162,8 +156,6 @@ impl Position {
         self.top.unwrap_or(PAGE_SIZE)
     }
 
-    /// Moves to Graph's next page, or to the next folder after the last one,
-    /// asking for `top` messages while the folder lasts.
     fn advance(&mut self, next: Option<&Value>, top: usize) -> Result<()> {
         let mut cursor = Cursor {
             container: self.container,
@@ -180,7 +172,6 @@ impl Position {
     }
 }
 
-/// Why a message came back without its body.
 #[derive(Clone, Copy)]
 enum Unreadable {
     OverResponseLimit,
@@ -190,7 +181,6 @@ enum Unreadable {
 struct Listing {
     body: Value,
     bytes: usize,
-    /// The most the folder's next page may ask for.
     largest_next: usize,
     unreadable: Option<Unreadable>,
 }
@@ -254,10 +244,8 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(position, events, complete)
 }
 
-/// The first message of a listed page that no accepted batch holds yet. A page
-/// that changed and no longer holds the last message read is taken from its
-/// start: repeating a message is harmless, and passing one over would withdraw
-/// it at the scan's seal.
+/// If the resume ID disappeared, replay the page. Repeating a revision is
+/// safe, but missing a message can withdraw it when the inventory seals.
 fn unread_from(messages: &[Value], after: &str) -> usize {
     messages
         .iter()
@@ -265,17 +253,8 @@ fn unread_from(messages: &[Value], after: &str) -> usize {
         .map_or(0, |last| last + 1)
 }
 
-/// Lists the page a position names, with message bodies. A page the broker
-/// cannot return, because it is over the response limit or Graph fails on it,
-/// is asked for again at half the size. A single message that still cannot be
-/// returned is listed without its body, to be observed as skipped or failed.
-///
-/// A size above one is asked once: the next size down is its second attempt.
-/// Only a single message gets the attempts every read gets, since a failure
-/// that passes would otherwise cost the message its text for this scan.
-///
-/// After a page had to shrink the next one grows no further, so the search
-/// for one unreadable message halves each time instead of starting over.
+/// A smaller page can isolate a message Graph cannot render. Retrying the
+/// same large page would spend the retry budget on every split.
 async fn list(context: &Context, folder: &str, position: &mut Position) -> Result<Listing> {
     let mut largest_next = PAGE_SIZE;
     loop {
@@ -325,9 +304,7 @@ async fn list(context: &Context, folder: &str, position: &mut Position) -> Resul
     }
 }
 
-/// How many messages to ask the next page for: as many as fill one batch at
-/// the encoded size of the ones just sent, and no more than a listing is
-/// sized to return at the size they were listed in.
+/// A skipped body still counts toward the broker's response limit.
 fn fitting(listed: usize, listed_bytes: usize, sent: usize, sent_bytes: usize) -> usize {
     let within = |budget: usize, messages: usize, bytes: usize| match (messages, bytes) {
         (0, _) | (_, 0) => PAGE_SIZE,
@@ -344,9 +321,6 @@ fn listing_arguments(folder: &str, select: &str, position: &Position) -> Result<
     Ok(arguments)
 }
 
-/// Whether fewer messages could avoid a listing's failure: a response over
-/// the limit, one that did not arrive whole, or a Graph server error that
-/// names no time to wait.
 fn smaller_page_may_succeed(failure: &ProviderFailure) -> bool {
     match failure.code {
         ProviderFailureCode::ResponseLimit
@@ -510,8 +484,7 @@ mod tests {
     #[test]
     fn the_next_page_is_sized_from_the_events_sent_and_the_bytes_listed() {
         assert_eq!(fitting(48, 120_000, 48, 210_000), 48);
-        // 48 messages of 20 KB list in 984 KB, but their events take 22.4 KB
-        // each, so one batch held 43 of them.
+        // The encoded events take 22.4 KB per message, so only 43 fit.
         assert_eq!(fitting(48, 984_000, 43, 963_200), 43);
         // Bodies over the text cap are listed and not sent.
         assert_eq!(fitting(12, 1_284_000, 12, 18_000), 9);

@@ -168,9 +168,7 @@ impl Server {
         .unwrap()
     }
 
-    /// Answers every later provider request with `responder` in place of
-    /// the queued replies. It sees the request's operation and arguments,
-    /// and its reply is treated as a queued one is.
+    /// The responder takes precedence over queued replies.
     pub async fn answer_with(&self, responder: impl FnMut(&Value) -> Value + Send + 'static) {
         self.state.lock().await.responder = Some(Box::new(responder));
     }

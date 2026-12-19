@@ -51,8 +51,7 @@ pub(crate) async fn broker_read_bounded(
     broker_read_unless(context, operation, arguments, max_bytes, |_| false).await
 }
 
-/// As `broker_read_bounded`, except that a failure `settled` accepts is
-/// returned at once: the caller has its own answer to it.
+/// Return failures matched by `settled` to the caller without retrying.
 pub(crate) async fn broker_read_unless(
     context: &Context,
     operation: &str,
