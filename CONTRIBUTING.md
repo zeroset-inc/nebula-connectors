@@ -104,3 +104,18 @@ Run the [workspace checks](README.md#conformance) plus the following checks.
 python3 -m unittest discover -s nebula-connectors/examples -v
 go test -mod=readonly ./...
 ```
+
+## Code comments
+
+Use names, types and local structure to explain how the code works. Avoid
+comments that repeat names, narrate steps or record development history.
+Before removing a useful explanation, make its meaning clear in the code.
+
+Keep licenses, tool directives, public API documentation and executable
+examples. Explain safety requirements and provider constraints the code
+cannot express, such as when a provider invalidates a cursor.
+
+In tests, add a short comment only when the name, setup and assertions
+leave out a fact a maintainer needs, such as which runner version produced
+a wire fixture. Put it beside the relevant choice. Explain shared context,
+such as the limits of a simulated provider, once above the group.

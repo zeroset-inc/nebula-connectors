@@ -421,7 +421,8 @@ gh attestation verify nebula-connectors-source.tar.gz \
 
 Implement `Connector`, declare capabilities and configuration, and add fixtures and
 adapter tests. Keep provider-specific behavior in the provider crate; shared wire
-rules belong in the SDK. Run the checks above before opening a pull request.
+rules belong in the SDK. Follow the [comment policy](CONTRIBUTING.md#code-comments)
+and run the checks above before opening a pull request.
 Dependency permissions are enforced by `check.py`; changes need maintainer review.
 Version the protocol, provider configuration and cursor formats independently.
 Never commit provider credentials or customer data; tests use synthetic fixtures.
