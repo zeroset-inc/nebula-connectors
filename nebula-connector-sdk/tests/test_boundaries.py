@@ -35,13 +35,16 @@ class PublicDependencyBoundary(unittest.TestCase):
     def test_go_module_accepts_only_reviewed_modules_and_no_overrides(self):
         go_mod = (ROOT / "go.mod").read_text()
         go_sum = (ROOT / "go.sum").read_text()
-        for name, (mod, checksums, nested) in {
-            "new direct module": (go_mod + "require example.com/dep v1.0.0\n", go_sum, False),
-            "transitive pin promoted to direct": (go_mod.replace(" // indirect", ""), go_sum, False),
-            "changed pin": (go_mod.replace("v6.0.3", "v6.0.2"), go_sum, False),
-            "replacement": (go_mod + "replace example.com/dep => ../private\n", go_sum, False),
-            "unreviewed checksum": (go_mod, go_sum + "example.com/dep v1.0.0 h1:x=\n", False),
-            "nested module": (go_mod, go_sum, True),
+        workspace = "go 1.27.3\n\nuse .\n\nreplace github.com/santhosh-tekuri/jsonschema/v6 => example.com/fork v1.0.0\n"
+        for name, (mod, checksums, extra) in {
+            "new direct module": (go_mod + "require example.com/dep v1.0.0\n", go_sum, {}),
+            "transitive pin promoted to direct": (go_mod.replace(" // indirect", ""), go_sum, {}),
+            "changed pin": (go_mod.replace("v6.0.3", "v6.0.2"), go_sum, {}),
+            "replacement": (go_mod + "replace example.com/dep => ../private\n", go_sum, {}),
+            "unreviewed checksum": (go_mod, go_sum + "example.com/dep v1.0.0 h1:x=\n", {}),
+            "nested module": (go_mod, go_sum, {"tools/go.mod": "module example.com/tools\n"}),
+            "workspace replacement": (go_mod, go_sum, {"go.work": workspace}),
+            "workspace checksums": (go_mod, go_sum, {"go.work.sum": "example.com/fork v1.0.0 h1:x=\n"}),
         }.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -50,9 +53,9 @@ class PublicDependencyBoundary(unittest.TestCase):
                 self.assertEqual(POLICY.go_errors(root), [])
                 (root / "go.mod").write_text(mod)
                 (root / "go.sum").write_text(checksums)
-                if nested:
-                    (root / "tools").mkdir()
-                    (root / "tools/go.mod").write_text("module example.com/tools\n")
+                for path, content in extra.items():
+                    (root / path).parent.mkdir(exist_ok=True)
+                    (root / path).write_text(content)
                 self.assertTrue(POLICY.go_errors(root))
 
 

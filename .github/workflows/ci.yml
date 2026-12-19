@@ -43,6 +43,7 @@ jobs:
       - name: Check local connector replay
         env:
           GOTOOLCHAIN: go1.27.5
+          GOWORK: "off"
         run: |
           go test -mod=readonly ./...
           go vet ./...
