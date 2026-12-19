@@ -14,10 +14,7 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{
-        Cursor, MAX_METADATA_STRING_BYTES, Response, Result, broker_read, observed_now, request,
-        within,
-    },
+    common::{Cursor, Response, Result, broker_read, observed_now, request},
     google::{validate_account, validate_context},
 };
 
@@ -673,7 +670,7 @@ fn message_events(
                 metadata["byte_length"] = size.into();
             }
             let payload = &message["payload"];
-            subject = within(header(payload, "Subject"), MAX_METADATA_STRING_BYTES).to_owned();
+            subject = crate::common::metadata_string(header(payload, "Subject")).to_owned();
             let mut bodies = Bodies::default();
             collect_bodies(payload, 0, &mut bodies)?;
             let (body, media_type) = match (bodies.plain, bodies.html) {

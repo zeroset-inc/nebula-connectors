@@ -370,15 +370,8 @@ fn digits_value(text: &str) -> Result<i64> {
 }
 
 /// One oversized metadata string makes the SDK reject the entire batch.
-pub(crate) const MAX_METADATA_STRING_BYTES: usize = 1024;
-
-/// The longest prefix of `text` within `max_bytes`, cut between characters.
-pub(crate) fn within(text: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+pub(crate) fn metadata_string(text: &str) -> &str {
+    &text[..text.floor_char_boundary(1024)]
 }
 
 /// Decodes a URL query component's percent escapes.
@@ -514,15 +507,20 @@ mod tests {
     }
 
     #[test]
-    fn text_is_cut_to_a_byte_limit_between_characters() {
-        assert_eq!(within("abc", 1024), "abc");
-        assert_eq!(within("abc", 2), "ab");
-        assert_eq!(within("", 0), "");
-        // The byte limit falls inside the 342nd three-byte character.
-        let title = "語".repeat(400);
-        assert_eq!(within(&title, MAX_METADATA_STRING_BYTES), "語".repeat(341));
-        assert_eq!(within("é", 1), "");
-        assert_eq!(within("a😀b", 4), "a");
-        assert_eq!(within("a😀b", 5), "a😀");
+    fn metadata_stops_at_the_last_complete_character_in_1024_bytes() {
+        assert_eq!(metadata_string(""), "");
+        assert_eq!(metadata_string("abc"), "abc");
+        assert_eq!(metadata_string(&"a".repeat(1025)), "a".repeat(1024));
+        for c in ["é", "語", "😀"] {
+            let prefix = "a".repeat(1024 - c.len());
+            assert_eq!(
+                metadata_string(&format!("{prefix}{c}b")),
+                format!("{prefix}{c}")
+            );
+            assert_eq!(
+                metadata_string(&format!("{prefix}a{c}")),
+                format!("{prefix}a")
+            );
+        }
     }
 }

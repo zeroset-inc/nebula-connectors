@@ -86,7 +86,6 @@ async fn github_cuts_a_long_title_to_the_metadata_byte_limit_between_characters(
     let upsert = of_object(&events, "9010")[1];
     assert_eq!(upsert["type"], "upsert");
     let stored = upsert["metadata"]["title"].as_str().unwrap();
-    assert!(stored.len() <= 1024, "{} bytes", stored.len());
     assert_eq!(stored, "語".repeat(341));
     assert!(
         upsert["content"]["text"]

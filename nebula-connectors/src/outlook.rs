@@ -10,10 +10,7 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{
-        Cursor, MAX_METADATA_STRING_BYTES, Response, Result, broker_read, observed_now, request,
-        within,
-    },
+    common::{Cursor, Response, Result, broker_read, observed_now, request},
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
@@ -221,11 +218,12 @@ async fn message_events(
                 .as_str()
                 .filter(|link| link.starts_with("https://") && link.len() <= 8192)
                 .map(str::to_owned);
-            subject = within(
-                message["subject"].as_str().unwrap_or_default(),
-                MAX_METADATA_STRING_BYTES,
-            )
-            .to_owned();
+            subject = message["subject"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(1024)
+                .collect();
             let body = message["body"]["content"].as_str().unwrap_or_default();
             let recipients = message["toRecipients"]
                 .as_array()
@@ -292,8 +290,7 @@ async fn message_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text(text) = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":subject});
+            change["metadata"] = json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":crate::common::metadata_string(&subject)});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/plain",
                 "representation_version":REPRESENTATION});
         }
