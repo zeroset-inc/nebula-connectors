@@ -11,7 +11,9 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read_unless, observed_now, request},
+    common::{
+        Cursor, Response, Result, broker_read_unless, observation_id, observed_now, page, request,
+    },
     graph::{check_account, graph_id, graph_time, next_page, page_arguments, validate_context},
 };
 
@@ -333,14 +335,6 @@ fn smaller_page_may_succeed(failure: &ProviderFailure) -> bool {
     }
 }
 
-fn page(position: Position, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(position).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 fn address(value: &Value) -> String {
     let address = &value["emailAddress"];
     match (address["name"].as_str(), address["address"].as_str()) {
@@ -421,18 +415,7 @@ fn message_events(
     let metadata: ItemMetadata =
         serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "outlook-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            id.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "outlook-observation-v1", id, &revision);
     let (outcome, reason) = match (&fetched, selection) {
         (_, Selection::Excluded) => ("skipped", selection.reason()),
         (_, Selection::MissingMetadata) => ("failed", selection.reason()),
@@ -455,8 +438,7 @@ fn message_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text(text) = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":subject});
+            change["metadata"] = json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":crate::common::metadata_string(&subject)});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/plain",
                 "representation_version":REPRESENTATION});
         }

@@ -149,11 +149,10 @@ fn upserts(events: &[Value], id: &str) -> usize {
 
 #[tokio::test]
 async fn outlook_reads_message_bodies_from_the_folder_listing() {
-    let server = inbox(Mailbox::new(vec![
-        message("AAMk1=", "Revenue up 4%"),
-        message("AAMk2=", " \n"),
-    ]))
-    .await;
+    let mut mail = message("AAMk1=", "Revenue up 4%");
+    let subject = "語".repeat(400);
+    mail["subject"] = json!(subject);
+    let server = inbox(Mailbox::new(vec![mail, message("AAMk2=", " \n")])).await;
 
     assert_eq!(server.run(&Outlook).await.unwrap().state, "sealed");
     assert_eq!(
@@ -169,9 +168,12 @@ async fn outlook_reads_message_bodies_from_the_folder_listing() {
     );
     let events = server.events().await;
     let read = of_object(&events, "AAMk1=");
+    assert_eq!(read[1]["metadata"]["subject"], "語".repeat(341));
     assert_eq!(
         read[1]["content"]["text"],
-        "Subject: Q3 plan\nFrom: Ada <ada@contoso.com>\nTo: team@contoso.com\nDate: 2026-10-27T18:46:26Z\n\nRevenue up 4%"
+        format!(
+            "Subject: {subject}\nFrom: Ada <ada@contoso.com>\nTo: team@contoso.com\nDate: 2026-10-27T18:46:26Z\n\nRevenue up 4%"
+        )
     );
     assert_eq!(
         read[1]["source"]["url"],
@@ -324,29 +326,23 @@ async fn a_message_graph_cannot_render_is_observed_as_failed_and_the_rest_are_re
 }
 
 #[tokio::test]
-async fn a_throttled_listing_is_not_asked_for_at_a_smaller_size() {
-    let mut mailbox = Mailbox::new(messages(60, "Revenue up 4%"));
-    mailbox.throttled = Some(429);
-    let server = inbox(mailbox).await;
-
-    assert!(server.run(&Outlook).await.is_err());
-    let operations = server.operations().await;
-    assert_eq!(operations.len(), 2);
-    assert_eq!(operations[1].1["top"], "48");
-    assert!(server.events().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_quota_limit_answered_403_on_a_listing_is_not_a_permission_failure() {
-    let mut mailbox = Mailbox::new(messages(60, "Revenue up 4%"));
-    mailbox.throttled = Some(403);
-    let server = inbox(mailbox).await;
-
-    assert!(matches!(
-        server.run(&Outlook).await,
-        Err(runner::Error::Connector(ConnectorError::Transport(_)))
-    ));
-    assert_eq!(server.operations().await.len(), 2);
+async fn retryable_quota_limits_keep_the_listing_page_size() {
+    for status in [429, 403] {
+        let mut mailbox = Mailbox::new(vec![]);
+        mailbox.throttled = Some(status);
+        let server = inbox(mailbox).await;
+        assert!(
+            matches!(
+                server.run(&Outlook).await,
+                Err(runner::Error::Connector(ConnectorError::Transport(_)))
+            ),
+            "{status}"
+        );
+        let operations = server.operations().await;
+        assert_eq!(operations.len(), 2, "{status}");
+        assert_eq!(operations[1].1["top"], "48", "{status}");
+        assert!(server.events().await.is_empty(), "{status}");
+    }
 }
 
 #[tokio::test]
