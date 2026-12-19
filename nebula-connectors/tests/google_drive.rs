@@ -85,6 +85,10 @@ async fn selected_folder_inventory_exports_docs_reads_text_and_skips_other_files
         json!({"kind":"text","text":"Quarterly plan\nRevenue up 4%","media_type":"text/plain",
             "representation_version":"google-drive-text-v1"})
     );
+    assert_eq!(
+        doc[0]["observation_id"],
+        "8e8283b8b8eda1f0b12a92f2641901dd986f7eebd70b2763f76a9e084622abc5"
+    );
     assert_eq!(doc[1]["source"]["authority"], "1077");
     assert_eq!(doc[1]["source"]["url"], "https://docs.google.com/d/D1");
     let pdf = of_object(&events, "P1");

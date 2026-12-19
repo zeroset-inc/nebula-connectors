@@ -10,7 +10,7 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, observed_now, offset_timestamp_ms, request},
+    common::{Cursor, Response, Result, observed_now, offset_timestamp_ms, page, request},
     files::{File, PAGE_SIZE, fetch_text, file_events},
 };
 
@@ -185,14 +185,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     cursor.advance(next)?;
     let complete = cursor.container == folders.len();
     page(cursor, events, complete)
-}
-
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
 }
 
 async fn entry_events(

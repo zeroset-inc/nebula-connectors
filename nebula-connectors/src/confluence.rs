@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 use crate::{
     atlassian::{check_account, next_cursor, split, validate_context},
-    common::{Cursor, Response, Result, broker_read, observed_now, request, timestamp_ms},
+    common::{
+        Cursor, Response, Result, broker_read, observation_id, observed_now, page, request,
+        timestamp_ms,
+    },
 };
 
 /// Pages per listing. Each costs two events and up to `MAX_TEXT_BYTES`, so
@@ -149,14 +152,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 enum Fetched {
     Text(String),
     Skipped(&'static str),
@@ -243,18 +238,7 @@ async fn page_events(
     let metadata: ItemMetadata =
         serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "confluence-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "confluence-observation-v1", &object, &revision);
     let (outcome, reason) = match (&fetched, selection) {
         (_, Selection::Excluded) => ("skipped", selection.reason()),
         (_, Selection::MissingMetadata) => ("failed", selection.reason()),

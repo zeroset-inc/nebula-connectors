@@ -286,6 +286,10 @@ async fn incremental_runs_upsert_as_the_inventory_does_and_withdraw_deleted_or_t
         (deleted.len(), &deleted[0]["type"], &deleted[0]["evidence"]),
         (1, &json!("withdraw"), &json!("source_deleted"))
     );
+    assert_eq!(
+        deleted[0]["change_id"],
+        "a6fa291de15814dd91f3a7205786bf68d84bcaf9703a7d8744acc64c30c17e75"
+    );
     let trashed = of_object(&events, "m3");
     assert_eq!(
         (trashed.len(), &trashed[0]["type"], &trashed[0]["evidence"]),

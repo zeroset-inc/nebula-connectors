@@ -9,7 +9,9 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Response, Result, broker_read, observed_now, request, timestamp_ms};
+use crate::common::{
+    Response, Result, broker_read, observation_id, observed_now, request, timestamp_ms,
+};
 
 /// A page's text is skipped beyond this size rather than cut short.
 const MAX_TEXT_BYTES: usize = 192 << 10;
@@ -327,18 +329,7 @@ async fn page_events(context: &Context, page: &str, info: &Value) -> Result<Vec<
         "path":format!("{page}/{title}"),"content_type":CONTENT_TYPE,"created_at_ms":created,"modified_at_ms":modified}))
     .map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "notion-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            page.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "notion-observation-v1", page, &revision);
     let mut collector = Collector {
         text: format!("# {title}\n\n"),
         calls: 0,

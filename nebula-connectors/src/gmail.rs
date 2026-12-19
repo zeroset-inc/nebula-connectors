@@ -14,7 +14,7 @@ use nebula_connector_sdk::{
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read, observed_now, request},
+    common::{Cursor, Response, Result, broker_read, observed_now, page, request},
     google::{validate_account, validate_context},
 };
 
@@ -376,14 +376,6 @@ async fn read_history(context: &Context, label: &str, position: &mut Position) -
     Err(ConnectorError::CursorExpired)
 }
 
-fn page(position: Position, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(position).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 /// What a history record means for a message in a label's inventory.
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
@@ -529,18 +521,7 @@ fn revision(id: &str) -> String {
 
 /// This run's observation of a message in the batch being built.
 fn observation_id(context: &Context, id: &str) -> String {
-    stable_id(
-        "gmail-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            id.as_bytes(),
-            revision(id).as_bytes(),
-        ],
-    )
+    crate::common::observation_id(context, "gmail-observation-v1", id, &revision(id))
 }
 
 /// A message's body text, found in its first plain and first HTML parts that

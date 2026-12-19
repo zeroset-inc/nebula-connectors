@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Response, Result, observed_now, request},
+    common::{Response, Result, observation_id, observed_now, page, request},
     graph::{check_account, graph_time, next_page, page_arguments, validate_context},
 };
 
@@ -225,14 +225,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 /// Events for one message or reply. Deleted messages produce none, so a
 /// complete inventory withdraws them.
 fn message_events(
@@ -277,18 +269,7 @@ fn message_events(
         "path":object,"content_type":CONTENT_TYPE,"created_at_ms":created,"modified_at_ms":modified,"byte_length":body.len()}))
     .map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "teams-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "teams-observation-v1", &object, &revision);
     let supported = message["messageType"] == "message" && body.len() <= MAX_TEXT_BYTES;
     let (outcome, reason) = match selection {
         Selection::Excluded => ("skipped", selection.reason()),

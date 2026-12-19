@@ -61,6 +61,10 @@ async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
         "https://github.com/acme/web/issues/1"
     );
     assert_eq!(
+        of_object(&events, "9005")[0]["observation_id"],
+        "02dcaf54dc15e1e0592890eb028720e7fb16f23402d3432845fef502a5117d15"
+    );
+    assert_eq!(
         of_object(&events, "9005")[1]["content"]["text"],
         "# #5 Five\n\nIssue · open · opened by ada\n"
     );

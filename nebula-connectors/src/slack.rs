@@ -1,7 +1,5 @@
 use std::{
     collections::HashSet,
-    future::Future,
-    pin::Pin,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::common::{Response, Result, observation_id, page};
+
 const PAGE_SIZE: usize = 15;
 const MAX_MESSAGE_BYTES: usize = 48 << 10;
 const REPRESENTATION: &str = "slack-message-v1";
-type Result<T> = std::result::Result<T, ConnectorError>;
-type Response<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// Managed Slack channel inventories. Each message or reply has its own source.
 /// Files, incremental delivery and permission mirroring require separate capabilities.
@@ -349,14 +347,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 fn next_cursor(response: &Value, previous: &str) -> Result<String> {
     let next = match response.get("response_metadata") {
         None => "",
@@ -441,18 +431,7 @@ fn message_events(
         "created_at_ms":created,"modified_at_ms":modified,"byte_length":bytes.len()}))
     .map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "slack-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "slack-observation-v1", &object, &revision);
     let supported = message["type"] == "message"
         && message
             .get("files")

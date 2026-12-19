@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    common::{Response, Result, observed_now, request, timestamp_ms},
+    common::{Response, Result, observed_now, page, request, timestamp_ms},
     files::{Fetched, File, PAGE_SIZE, fetch_text, file_events},
 };
 
@@ -325,11 +325,7 @@ async fn read_page(context: &Context, value: &Value) -> Result<Page> {
         cursor.container = 0;
     }
     cursor.fit(context.complete_inventory)?;
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
+    page(cursor, events, complete)
 }
 
 /// Continues a listing or change feed. Dropbox answers 409 for a cursor it

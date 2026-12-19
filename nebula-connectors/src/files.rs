@@ -11,7 +11,7 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Result, broker_read_bounded, broker_transfer};
+use crate::common::{Result, broker_read_bounded, broker_transfer, observation_id};
 
 /// Files per page. Each file costs two events and up to `MAX_TEXT_BYTES` of
 /// content, so two keep a page within the runner's 1 MiB batch.
@@ -231,17 +231,11 @@ where
     let metadata: ItemMetadata =
         serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
+    let observation_id = observation_id(
+        context,
         &format!("{}-observation-v1", file.provider),
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            file.id.as_bytes(),
-            revision.as_bytes(),
-        ],
+        file.id,
+        &revision,
     );
     // Content is read only for selected files, so an exclusion never fetches.
     let fetched = if selection != Selection::Selected {

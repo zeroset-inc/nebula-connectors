@@ -9,7 +9,9 @@ use nebula_connector_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Cursor, Response, Result, observed_now, request, timestamp_ms};
+use crate::common::{
+    Cursor, Response, Result, observation_id, observed_now, page, request, timestamp_ms,
+};
 
 /// Issues per page. Each costs two events and up to `MAX_TEXT_BYTES`, so
 /// four keep a page within the runner's 1 MiB batch.
@@ -218,14 +220,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 /// The issue or pull request as Markdown: number and title, its kind, state
 /// and labels, the body, then each comment with its author and day.
 fn issue_text(issue: &Value, comments: &[Value]) -> String {
@@ -315,18 +309,7 @@ async fn issue_events(
     let metadata: ItemMetadata =
         serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "github-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "github-observation-v1", &object, &revision);
     // Comments are read only for selected issues, so an exclusion costs one
     // listing entry.
     let mut text = None;

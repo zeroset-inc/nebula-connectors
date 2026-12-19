@@ -7,14 +7,49 @@ use std::{
 };
 
 use nebula_connector_sdk::{
-    ClientError, ConnectorError, Context,
+    ClientError, ConnectorError, Context, Page,
     client::{ProviderResponse, REQUEST_TIMEOUT, Transfer, TransferFile, Transferred},
+    connector::stable_id,
+    protocol::ConnectorEvent,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, ConnectorError>;
 pub(crate) type Response<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+pub(crate) fn page(
+    cursor: impl serde::Serialize,
+    events: Vec<ConnectorEvent>,
+    complete: bool,
+) -> Result<Page> {
+    Ok(Page {
+        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
+        events,
+        complete,
+    })
+}
+
+pub(crate) fn observation_id(
+    context: &Context,
+    domain: &str,
+    object: &str,
+    revision: &str,
+) -> String {
+    let run = &context.run;
+    stable_id(
+        domain,
+        &[
+            run.scan_id.as_bytes(),
+            run.id.as_bytes(),
+            &run.fence.to_be_bytes(),
+            &run.next_sequence.to_be_bytes(),
+            context.authority.as_bytes(),
+            object.as_bytes(),
+            revision.as_bytes(),
+        ],
+    )
+}
 
 /// Reads through the broker; losing access to the requested resource is a
 /// permission failure for the whole run. Providers also answer some quota

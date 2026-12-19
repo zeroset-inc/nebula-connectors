@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::{
     atlassian::{check_account, document_text, split, validate_context},
-    common::{Cursor, Response, Result, observed_now, offset_timestamp_ms, request},
+    common::{
+        Cursor, Response, Result, observation_id, observed_now, offset_timestamp_ms, page, request,
+    },
 };
 
 /// Issues per search. Each costs two events and up to `MAX_TEXT_BYTES`, so
@@ -176,14 +178,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 /// The issue as text: key and summary, its type and status, the description,
 /// then each comment with its author and day.
 fn issue_text(key: &str, fields: &Value) -> String {
@@ -244,18 +238,7 @@ fn issue_events(
     let metadata: ItemMetadata =
         serde_json::from_value(metadata).map_err(|_| ConnectorError::Response)?;
     let selection = context.scope.select(&metadata);
-    let observation_id = stable_id(
-        "jira-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            object.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id = observation_id(context, "jira-observation-v1", &object, &revision);
     let (outcome, reason) = match selection {
         Selection::Excluded => ("skipped", selection.reason()),
         Selection::MissingMetadata => ("failed", selection.reason()),

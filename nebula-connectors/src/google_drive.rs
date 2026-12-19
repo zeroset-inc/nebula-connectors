@@ -11,7 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    common::{Cursor, Response, Result, broker_read_bounded, observed_now, request, timestamp_ms},
+    common::{
+        Cursor, Response, Result, broker_read_bounded, observation_id, observed_now, page, request,
+        timestamp_ms,
+    },
     google::{google_id, validate_context},
 };
 
@@ -224,14 +227,6 @@ async fn read(context: &Context, value: &Value) -> Result<Page> {
     page(cursor, events, complete)
 }
 
-fn page(cursor: Cursor, events: Vec<ConnectorEvent>, complete: bool) -> Result<Page> {
-    Ok(Page {
-        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
-        events,
-        complete,
-    })
-}
-
 /// What reading a selected file produced: its text, or why it has none.
 enum Fetched {
     Text(String),
@@ -369,18 +364,8 @@ async fn file_events(
     {
         source["url"] = link.into();
     }
-    let observation_id = stable_id(
-        "google-drive-observation-v1",
-        &[
-            context.run.scan_id.as_bytes(),
-            context.run.id.as_bytes(),
-            &context.run.fence.to_be_bytes(),
-            &context.run.next_sequence.to_be_bytes(),
-            context.authority.as_bytes(),
-            file.id.as_bytes(),
-            revision.as_bytes(),
-        ],
-    );
+    let observation_id =
+        observation_id(context, "google-drive-observation-v1", &file.id, &revision);
     let (outcome, reason) = match (&fetched, selection) {
         (_, Selection::Excluded) => ("skipped", selection.reason()),
         (_, Selection::MissingMetadata) => ("failed", selection.reason()),
