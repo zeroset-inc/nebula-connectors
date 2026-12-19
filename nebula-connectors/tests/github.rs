@@ -68,8 +68,7 @@ async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
 
 #[tokio::test]
 async fn github_cuts_a_long_title_to_the_metadata_byte_limit_between_characters() {
-    // 400 characters of three bytes each: 1,200 bytes, over the 1,024 a
-    // metadata string may hold, though under 1,024 characters.
+    // Only the byte limit catches this 400-character, 1,200-byte title.
     let title = "語".repeat(400);
     let server = Server::start_as(
         "github",
@@ -89,7 +88,6 @@ async fn github_cuts_a_long_title_to_the_metadata_byte_limit_between_characters(
     let stored = upsert["metadata"]["title"].as_str().unwrap();
     assert!(stored.len() <= 1024, "{} bytes", stored.len());
     assert_eq!(stored, "語".repeat(341));
-    // The text keeps the whole title.
     assert!(
         upsert["content"]["text"]
             .as_str()

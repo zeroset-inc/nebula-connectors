@@ -369,8 +369,7 @@ fn digits_value(text: &str) -> Result<i64> {
     text.parse().map_err(|_| ConnectorError::Response)
 }
 
-/// The most UTF-8 bytes a string in an upsert's metadata may hold; the SDK's
-/// batch validation refuses a longer one, and with it the whole batch.
+/// One oversized metadata string makes the SDK reject the entire batch.
 pub(crate) const MAX_METADATA_STRING_BYTES: usize = 1024;
 
 /// The longest prefix of `text` within `max_bytes`, cut between characters.
@@ -519,7 +518,7 @@ mod tests {
         assert_eq!(within("abc", 1024), "abc");
         assert_eq!(within("abc", 2), "ab");
         assert_eq!(within("", 0), "");
-        // Three bytes each: 1,024 bytes end inside the 342nd character.
+        // The byte limit falls inside the 342nd three-byte character.
         let title = "語".repeat(400);
         assert_eq!(within(&title, MAX_METADATA_STRING_BYTES), "語".repeat(341));
         assert_eq!(within("é", 1), "");
