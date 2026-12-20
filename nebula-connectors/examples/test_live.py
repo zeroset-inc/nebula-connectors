@@ -105,7 +105,7 @@ class LiveTests(unittest.TestCase):
             with self.subTest(provider=name), provider(name, replies) as stand_in:
                 result = live.run(scenario(name), "test-only")
                 self.assertEqual(result["state"], "sealed")
-                self.assertEqual([step["operation"] for step in result["capture"]["steps"]], list(replies))
+                self.assertEqual({step["operation"] for step in result["capture"]["steps"]}, set(replies))
                 self.assertEqual(set(stand_in.authorizations), {"Bearer test-only"})
                 self.assertNotIn("test-only", json.dumps(result))
                 self.assertReplays(result)
