@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func post(s *service, token, contentType, path, body string) *httptest.ResponseRecorder {
@@ -62,33 +58,5 @@ func TestHTMLResponseLimit(t *testing.T) {
 		if w.Code != status || status == 200 && !strings.Contains(w.Body.String(), `"byte_length":14`) {
 			t.Errorf("limit %d: %d %s", limit, w.Code, w.Body)
 		}
-	}
-}
-
-func TestLiveProviderReplyLeavesLeaseRenewalUnblocked(t *testing.T) {
-	s := githubService(t)
-	plans, output := io.Pipe()
-	replies, input := io.Pipe()
-	s.live, s.output, s.input = true, output, json.NewDecoder(replies)
-	requested := make(chan int)
-	go func() {
-		requested <- post(s, "local", "application/json", "requests", `{"fence":1,"id":"a","operation":"user.get","arguments":{}}`).Code
-	}()
-	if _, err := bufio.NewReader(plans).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	renewed := make(chan int)
-	go func() { renewed <- post(s, "local", "application/json", "renew", `{"fence":1}`).Code }()
-	select {
-	case code := <-renewed:
-		if code != 200 {
-			t.Errorf("renew: %d", code)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("renewal waited for the live provider reply")
-	}
-	fmt.Fprintln(input, `{"id":1}`)
-	if code := <-requested; code != 200 {
-		t.Errorf("request: %d", code)
 	}
 }

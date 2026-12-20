@@ -31,11 +31,11 @@ type scenario struct {
 	Provider    string         `json:"provider"`
 	Authority   string         `json:"authority"`
 	Scope       object         `json:"scope"`
-	Config      object         `json:"config"`
+	Config      object         `json:"config,omitempty"`
 	Recurring   bool           `json:"recurring"`
 	Steps       []step         `json:"steps"`
-	Transfers   map[string]any `json:"transfers"`
-	Eligibility map[string]any `json:"eligibility"`
+	Transfers   map[string]any `json:"transfers,omitempty"`
+	Eligibility map[string]any `json:"eligibility,omitempty"`
 }
 
 func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
@@ -71,22 +71,22 @@ func run(args []string) error {
 	if len(args) != 1 && (len(args) != 3 || args[1] != "--incremental") {
 		return usage
 	}
-	s := &service{operations: []object{}, checks: []object{}, files: []object{}, output: os.Stdout,
+	s := &service{operations: []object{}, checks: []object{}, files: []object{}, cursors: map[string]issuedCursor{},
 		bearer: rand.Text(), inventory: len(args) == 1, live: args[0] == "--pipe", checkpoint: object{},
 		scenario: scenario{Recurring: true, Config: object{}}}
-	input := os.Stdin
+	source := os.Stdin
 	if !s.live {
 		f, err := os.Open(args[0])
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		input = f
+		source = f
 	}
-	s.input = json.NewDecoder(input)
-	s.input.DisallowUnknownFields()
-	s.input.UseNumber()
-	if err := s.input.Decode(&s.scenario); err != nil {
+	input := json.NewDecoder(source)
+	input.DisallowUnknownFields()
+	input.UseNumber()
+	if err := input.Decode(&s.scenario); err != nil {
 		return err
 	}
 	if s.Provider == "" || strings.ContainsAny(s.Provider, "/\\") || strings.HasPrefix(s.Provider, "-") {
@@ -103,6 +103,11 @@ func run(args []string) error {
 	s.catalog, err = load(s.Provider)
 	if err != nil && (s.live || len(command) == 0 || !errors.Is(err, os.ErrNotExist)) {
 		return err
+	}
+	if s.live {
+		if err = s.goLive(input); err != nil {
+			return err
+		}
 	}
 	scopeJSON, err := json.Marshal(s.Scope)
 	if err != nil {
@@ -122,13 +127,19 @@ func run(args []string) error {
 			return err
 		}
 		defer f.Close()
-		var previous struct{ Connection, Checkpoint object }
+		var previous struct {
+			Connection, Checkpoint object
+			Cursors                map[string]issuedCursor
+		}
 		d := json.NewDecoder(f)
 		d.UseNumber()
 		if d.Decode(&previous) != nil || previous.Checkpoint == nil || !reflect.DeepEqual(previous.Connection, connection) {
 			return errors.New("previous result must have the same connection and a checkpoint")
 		}
 		s.checkpoint = previous.Checkpoint
+		if previous.Cursors != nil {
+			s.cursors = previous.Cursors
+		}
 	}
 	if len(command) == 0 {
 		build := exec.Command("cargo", "build", "--quiet", "--locked", "--bin", "nebula-connector")
@@ -138,18 +149,56 @@ func run(args []string) error {
 		}
 		command = []string{"cargo", "run", "--quiet", "--locked", "--bin", "nebula-connector", "--", s.Provider, "run"}
 	}
-	if err := s.launch(command); err != nil {
-		return err
+	err = s.launch(command)
+	if err == nil && !s.sealed {
+		err = errors.New("connector exited without sealing a checkpointed run")
 	}
-	if !s.sealed {
-		return errors.New("connector exited without sealing a checkpointed run")
+	if err != nil && s.live {
+		return errors.Join(err, s.printFailedCapture())
+	}
+	if err != nil {
+		return err
 	}
 	if len(s.Steps) > 0 {
 		return fmt.Errorf("unused step %d", len(s.operations)+1)
 	}
-	return json.NewEncoder(os.Stdout).Encode(object{"connection": connection, "state": "sealed", "checkpoint": s.checkpoint,
+	result := object{"connection": connection, "state": "sealed", "checkpoint": s.checkpoint,
 		"events": s.events, "operations": s.operations,
-		"transfers": s.files, "eligibility": s.checks})
+		"transfers": s.files, "eligibility": s.checks, "cursors": s.cursors}
+	if s.live {
+		result["capture"] = s.capture
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+// printFailedCapture prints the capture of a live run that did not seal, so
+// the provider failure that ended it can become a replay fixture.
+func (s *service) printFailedCapture() error {
+	return json.NewEncoder(os.Stdout).Encode(object{"state": "failed", "capture": s.capture})
+}
+
+// goLive reads the provider access token that follows the scenario and
+// prepares live mode to send provider requests and capture their replies.
+func (s *service) goLive(input *json.Decoder) error {
+	var credential struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := input.Decode(&credential); err != nil {
+		return err
+	}
+	if s.token = credential.AccessToken; s.token == "" || len(s.token) > 16384 || strings.ContainsAny(s.token, "\r\n") {
+		return errors.New("expected a provider access token after the scenario")
+	}
+	_, destinations, err := catalog.Index([]*catalog.Catalog{s.catalog})
+	if err != nil {
+		return err
+	}
+	if s.client, err = providerClient(destinations, os.Getenv("NEBULA_DEV_PROVIDER_URL")); err != nil {
+		return err
+	}
+	s.capture = s.scenario
+	s.capture.Steps, s.capture.Transfers, s.capture.Eligibility = []step{}, map[string]any{}, map[string]any{}
+	return nil
 }
 
 func (s *service) launch(command []string) error {

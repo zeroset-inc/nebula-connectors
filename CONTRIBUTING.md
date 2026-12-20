@@ -79,10 +79,23 @@ go run ./cmd/nebula-dev .nebula-dev/page.json
 | slack | Team ID | Channel ID |
 | teams | Entra object ID | `teamID~channelID` |
 
-Go validates and builds each request. Python checks the destination, adds
-the bearer and records replies. The connector receives only the local bearer.
-Live mode runs full inventories for up to ten minutes. Operations requiring a
-service-held cursor are available only with scripted replies. HTTP errors stop the run.
+Go builds and sends each request as the hosted service does. It adds the
+bearer, follows only approved redirects, enforces response limits and answers
+provider failures with the service's errors. The connector receives only the
+local bearer. The capture records every reply, failures included, and a run
+that fails still saves its capture. Live runs last up to ten minutes.
+
+To capture a change feed, save the result of a live inventory and continue
+from it. The result holds the cursors the service would keep, so requests that
+name a cursor only by its digest work as they do in production.
+
+```sh
+python3 "$examples/live.py" dropbox "$ACCOUNT_ID" "$FOLDER_ID" > .nebula-dev/full.json
+python3 "$examples/live.py" dropbox "$ACCOUNT_ID" "$FOLDER_ID" \
+  --incremental .nebula-dev/full.json --save .nebula-dev/changes.json
+go run ./cmd/nebula-dev .nebula-dev/changes.json --incremental .nebula-dev/full.json
+```
+
 Original downloads retain only size and digest. Output and captures can contain
 private text, links and cursors. Use a new file under `.nebula-dev/` for each
 capture. Never commit captures, tokens or customer data.
@@ -91,7 +104,8 @@ capture. Never commit captures, tokens or customer data.
 
 Implement `Connector`, register it in [runner.rs](nebula-connectors/src/bin/runner.rs)
 and update the runner list and usage. Add a catalog and a synthetic inventory
-in `test_live.py`.
+in `test_live.py`, which serves provider replies from a loopback address that
+the harness reads from `NEBULA_DEV_PROVIDER_URL`.
 
 Copy [github.json](nebula-connectors/examples/github.json) and specify each
 operation, exact arguments and reply in order. Optional fields include `config`,

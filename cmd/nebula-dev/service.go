@@ -34,9 +34,7 @@ type transfer struct {
 
 type service struct {
 	scenario
-	mu, pipe                          sync.Mutex
-	output                            io.Writer
-	input                             *json.Decoder
+	mu, sending                       sync.Mutex
 	decoder                           *protocol.Decoder
 	catalog                           *catalog.Catalog
 	filter                            scope.Filter
@@ -45,6 +43,10 @@ type service struct {
 	sequence                          protocol.Integer
 	checkpoint                        object
 	events, operations, checks, files []object
+	client                            *http.Client
+	token                             string
+	cursors                           map[string]issuedCursor
+	capture                           scenario
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +152,9 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 			}
 			reply = object{"eligible": true, "max_bytes": limit, "reason": nil}
 		}
+		if s.live {
+			s.capture.Eligibility[*check.Filename] = reply
+		}
 		s.checks = append(s.checks, object{"request": req, "reply": reply})
 		return reply, nil
 	case runPath + "requests":
@@ -160,7 +165,7 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return s.provider(w, req, request.Request, nil)
+		return s.provider(r.Context(), w, req, request.Request, nil)
 	case runPath + "transfers":
 		var request struct {
 			fenced
@@ -170,7 +175,7 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request, data []byte) (a
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return s.provider(w, req, request.Request, &request.transfer)
+		return s.provider(r.Context(), w, req, request.Request, &request.transfer)
 	}
 	return nil, invalid
 }

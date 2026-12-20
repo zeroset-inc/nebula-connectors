@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +12,7 @@ import (
 	"github.com/zeroset-inc/nebula-connectors/catalog"
 )
 
-func (s *service) provider(w http.ResponseWriter, req object, input catalog.Request, file *transfer) (any, error) {
+func (s *service) provider(ctx context.Context, w http.ResponseWriter, req object, input catalog.Request, file *transfer) (any, error) {
 	id, name := input.ID, input.Operation
 	args, _ := req["arguments"].(object)
 	if id == "" || name == "" || args == nil || file != nil && (file.Filename == "" || file.ObjectID == "") {
@@ -28,32 +29,17 @@ func (s *service) provider(w http.ResponseWriter, req object, input catalog.Requ
 	var reply any
 	switch {
 	case s.live:
-		if plan.Credential != "bearer" || plan.Cursor != nil && plan.Cursor.Held {
-			return nil, catalog.ErrPolicy
-		}
-		var body any
-		if len(plan.Body) > 0 {
-			body = string(plan.Body)
-		}
-		headers := map[string]string{}
-		for k := range plan.Headers {
-			headers[k] = plan.Headers.Get(k)
-		}
-		kind := "json"
-		if plan.File {
-			kind = "file"
-		} else if plan.Text {
-			kind = "text"
-		}
-		op := object{"id": name, "url": plan.URL.String(), "method": plan.Method, "headers": headers,
-			"body": body, "max_response_bytes": plan.MaxResponseBytes,
-			"timeout_seconds": plan.TimeoutSeconds, "response": kind,
-			"redirect_hosts": plan.RedirectHosts}
-		s.mu.Unlock()
-		err := s.exchange(object{"request": req, "plan": op}, &reply)
-		s.mu.Lock()
+		var err error
+		reply, err = s.send(ctx, plan, func(reply any) {
+			if file == nil {
+				s.capture.Steps = append(s.capture.Steps, step{Operation: name, Arguments: args, Reply: reply})
+				return
+			}
+			replies, _ := s.capture.Transfers[file.Filename].([]any)
+			s.capture.Transfers[file.Filename] = append(replies, reply)
+		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	case file != nil:
 		reply = s.Transfers[file.Filename]
@@ -127,13 +113,4 @@ func (s *service) provider(w http.ResponseWriter, req object, input catalog.Requ
 		return nil, catalog.ErrPolicy
 	}
 	return object{"attempt_id": id, "status": 200, "sha256": digest(data), "byte_length": len(data), "body": reply}, nil
-}
-
-func (s *service) exchange(message object, reply *any) error {
-	s.pipe.Lock()
-	defer s.pipe.Unlock()
-	if err := json.NewEncoder(s.output).Encode(message); err != nil {
-		return err
-	}
-	return s.input.Decode(reply)
 }
