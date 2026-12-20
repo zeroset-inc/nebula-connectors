@@ -143,6 +143,21 @@ func TestSendReportsALostAnswerAsUncertain(t *testing.T) {
 	}
 }
 
+func TestProviderErrorCodesIncludeGoogleReasons(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"ok":false,"error":"missing_scope"}`:                                   "missing_scope",
+		`{"error":{"code":403,"errors":[{"reason":"rateLimitExceeded"}]}}`:       "rate_limit_exceeded",
+		`{"error":{"code":403,"errors":[{"reason":"insufficientPermissions"}]}}`: "insufficient_permissions",
+		`{"ok":true}`:               "",
+		`{"error":"not an object"}`: "",
+		`{"error":{"errors":[{"reason":"bad reason!"}]}}`: "",
+	} {
+		if got := providerErrorCode([]byte(body)); got != want {
+			t.Errorf("%s: %q, want %q", body, got, want)
+		}
+	}
+}
+
 func TestRetryAfterAcceptsAFutureDate(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	for value, want := range map[string]time.Duration{
