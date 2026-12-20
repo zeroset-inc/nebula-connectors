@@ -83,7 +83,8 @@ Go builds and sends each request as the hosted service does. It adds the
 bearer, follows only approved redirects, enforces response limits and answers
 provider failures with the service's errors. The connector receives only the
 local bearer. The capture records every reply, failures included, and a run
-that fails still saves its capture. Live runs last up to ten minutes.
+that fails still saves its capture. Live runs time out after ten minutes
+once the runner is built.
 
 To capture a change feed, save the result of a live inventory and continue
 from it. The result holds the cursors the service would keep, so requests that
