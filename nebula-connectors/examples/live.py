@@ -19,14 +19,11 @@ def interrupted(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def timed_out(signum, frame):
-    raise TimeoutError("run exceeded ten minutes")
-
-
 def run(scenario, token, external=None, previous=None):
     """Run the connector against the provider and return the harness result.
 
     Its "capture" replays the run, and its "state" is "failed" when the run did not seal.
+    The harness ends the run at its deadline and still returns the capture.
     """
     command = [*HARNESS, "--pipe"]
     if previous:
@@ -41,11 +38,12 @@ def run(scenario, token, external=None, previous=None):
         try:
             output, _ = child.communicate(f"{json.dumps(scenario)}\n{json.dumps({'access_token': token})}\n")
         finally:
-            if child.poll() is None:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            # A deadline stops only the connector's direct child, which can
+            # leave the bundled runner behind cargo.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     if not output:
         raise ValueError("harness exited without a result")
     return json.loads(output)
@@ -71,15 +69,12 @@ if __name__ == "__main__":
     token = getpass.getpass(f"{args.provider} test access token: ")
     if not token or not token.isascii() or not token.isprintable():
         parser.error("expected a nonempty access token")
-    if not hasattr(signal, "SIGALRM"):
+    if os.name != "posix":
         parser.error("live mode requires a POSIX terminal")
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGALRM, timed_out)
-    signal.alarm(600)
     try:
         result = run(scenario, token, args.external, args.incremental)
-        signal.alarm(0)
         capture = result.pop("capture")
         if args.save:
             with os.fdopen(os.open(args.save, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
@@ -87,7 +82,5 @@ if __name__ == "__main__":
         if result["state"] != "sealed":
             parser.exit(1, "connector run failed\n")
         print(json.dumps(result))
-    except TimeoutError:
-        parser.exit(1, "provider or run deadline exceeded\n")
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"live run failed ({type(error).__name__})\n")

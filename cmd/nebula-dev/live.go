@@ -29,7 +29,9 @@ type issuedCursor struct {
 // returns its reply in the fixture format, after record has added it to the
 // capture. Provider requests go out one at a time, so a capture replays in
 // order, and the state lock is released while one is in flight, so lease
-// renewals are still answered.
+// renewals are still answered. A reply that arrives after the connector has
+// gone, such as at the run deadline, stays out of the capture, which holds
+// only what the connector received.
 func (s *service) send(ctx context.Context, plan catalog.Plan, record func(reply any)) (any, error) {
 	container, held, recursive, err := s.admit(plan.Cursor)
 	if err != nil {
@@ -50,6 +52,9 @@ func (s *service) send(ctx context.Context, plan catalog.Plan, record func(reply
 	defer cancel()
 	exchange := catalog.Send(ctx, s.client, request.WithContext(ctx), plan)
 	s.mu.Lock()
+	if err := request.Context().Err(); err != nil {
+		return nil, err
+	}
 	if plan.Cursor != nil && exchange.State == "complete" {
 		if digest, value := catalog.IssuedCursor(exchange.Body, plan.Cursor.Reply); digest != "" {
 			s.cursors[digest] = issuedCursor{Container: container, Recursive: recursive, Cursor: value}

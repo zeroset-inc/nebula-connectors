@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,22 @@ func TestLiveChangeFeedPresentsOnlyACursorTheHarnessIssued(t *testing.T) {
 	}
 	if next := s.cursors[digest([]byte("c2"))]; next != (issuedCursor{Container: "id:F1", Cursor: "c2"}) {
 		t.Fatalf("next cursor %+v", next)
+	}
+}
+
+func TestLiveReplyAfterTheConnectorLeftIsNotCaptured(t *testing.T) {
+	connector, leave := context.WithCancel(context.Background())
+	s := liveService(t, "github", []string{"acme/web"}, func(w http.ResponseWriter, r *http.Request) {
+		leave()
+		w.Write([]byte(`{"id":1}`))
+	})
+	r := httptest.NewRequestWithContext(connector, "POST", runPath+"requests",
+		strings.NewReader(`{"fence":1,"id":"a","operation":"user.get","arguments":{}}`))
+	r.Header.Set("Authorization", "Bearer local")
+	r.Header.Set("Content-Type", "application/json")
+	s.ServeHTTP(httptest.NewRecorder(), r)
+	if len(s.capture.Steps) != 0 {
+		t.Fatalf("captured %v", s.capture.Steps)
 	}
 }
 
