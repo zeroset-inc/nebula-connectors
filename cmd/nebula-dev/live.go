@@ -17,62 +17,36 @@ import (
 	"github.com/zeroset-inc/nebula-connectors/catalog"
 )
 
-// issuedCursor is a listing cursor a live provider reply issued, kept by its
-// SHA-256 as the hosted service keeps it.
 type issuedCursor struct {
 	Container string `json:"container"`
 	Recursive bool   `json:"recursive"`
 	Cursor    string `json:"cursor,omitempty"`
 }
 
-// send makes a live provider request the way the hosted service does and
-// returns its reply in the fixture format, after record has added it to the
-// capture. Provider requests go out one at a time, so a capture replays in
-// order, and the state lock is released while one is in flight, so lease
-// renewals are still answered. A reply that arrives after the connector has
-// gone, such as at the run deadline, stays out of the capture, which holds
-// only what the connector received.
-func (s *service) send(ctx context.Context, plan catalog.Plan, record func(reply any)) (any, error) {
+func (s *service) send(ctx context.Context, plan catalog.Plan) (any, error) {
 	container, held, recursive, err := s.admit(plan.Cursor)
 	if err != nil {
 		return nil, err
 	}
-	request, err := plan.NewRequest(ctx, held)
-	if err != nil {
-		return nil, err
-	}
-	if plan.Credential == "bearer" {
-		request.Header.Set("Authorization", "Bearer "+s.token)
-	}
 	fmt.Fprintln(os.Stderr, plan.Operation)
+	// Lease renewals must stay answerable while a provider request is in flight.
 	s.mu.Unlock()
 	s.sending.Lock()
 	defer s.sending.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(plan.TimeoutSeconds)*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(plan.TimeoutSeconds)*time.Second)
 	defer cancel()
-	exchange := catalog.Send(ctx, s.client, request.WithContext(ctx), plan)
+	exchange := catalog.Send(requestCtx, s.client, plan, held, s.token)
 	s.mu.Lock()
-	if err := request.Context().Err(); err != nil {
-		return nil, err
+	if connectorLeft := ctx.Err(); connectorLeft != nil {
+		return nil, connectorLeft
 	}
-	if plan.Cursor != nil && exchange.State == "complete" {
-		if digest, value := catalog.IssuedCursor(exchange.Body, plan.Cursor.Reply); digest != "" {
-			s.cursors[digest] = issuedCursor{Container: container, Recursive: recursive, Cursor: value}
-		}
+	if digest, value := exchange.IssuedCursor(plan); digest != "" {
+		s.cursors[digest] = issuedCursor{Container: container, Recursive: recursive, Cursor: value}
 	}
-	reply, err := fixtureReply(exchange, plan)
-	if err != nil {
-		return nil, err
-	}
-	record(reply)
-	return reply, nil
+	return fixtureReply(exchange, plan)
 }
 
-// admit returns the container a bound listing lists and, for a request that
-// names its cursor only by SHA-256, the cursor held for it. Like the hosted
-// service, it continues only a cursor issued to this connection for a
-// container that is still selected, and one issued by a listing below its
-// container only while the scope includes that container's subfolders.
+// admit applies the hosted journal's rules for continuing a listing cursor.
 func (s *service) admit(cursor *catalog.ListingCursor) (container, held string, recursive bool, err error) {
 	if cursor == nil {
 		return "", "", false, nil
@@ -85,8 +59,11 @@ func (s *service) admit(cursor *catalog.ListingCursor) (container, held string, 
 	}
 	issued, ok := s.cursors[cursor.Presented]
 	recursive = issued.Recursive || cursor.Recursive
-	if !ok || !slices.Contains(s.filter.Containers, issued.Container) || cursor.Container != "" && cursor.Container != issued.Container ||
-		cursor.Held && (cursor.Container == "" || issued.Cursor == "") || recursive && !s.filter.IncludesSubfolders(issued.Container) {
+	stillSelected := ok && slices.Contains(s.filter.Containers, issued.Container)
+	sameContainer := cursor.Container == "" || cursor.Container == issued.Container
+	heldForContainer := !cursor.Held || cursor.Container != "" && issued.Cursor != ""
+	subfoldersInScope := !recursive || s.filter.IncludesSubfolders(issued.Container)
+	if !stillSelected || !sameContainer || !heldForContainer || !subfoldersInScope {
 		return "", "", false, catalog.ErrPolicy
 	}
 	if cursor.Held {
@@ -95,9 +72,6 @@ func (s *service) admit(cursor *catalog.ListingCursor) (container, held string, 
 	return issued.Container, held, recursive, nil
 }
 
-// fixtureReply is the reply a fixture scripts for an exchange: the provider's
-// JSON or text, a downloaded file's size and digest, or the failure the hosted
-// service reports to the connector.
 func fixtureReply(exchange catalog.Exchange, plan catalog.Plan) (any, error) {
 	switch {
 	case exchange.State != "complete":
@@ -115,20 +89,22 @@ func fixtureReply(exchange catalog.Exchange, plan catalog.Plan) (any, error) {
 	return body, err
 }
 
-// providerClient returns the client live mode sends provider requests with.
-// Like the hosted service's, it never follows a redirect itself, ignores proxy
-// settings, opens a new HTTP/1.1 connection for each request so none is
-// retried unseen, asks for no compression so limits apply to the bytes a
-// provider sends, and refuses a destination the catalog does not name. A
-// stand-in, used by tests, must be a loopback HTTP address; requests go there
-// with the provider's host in the Host header.
+// providerClient is configured like the hosted service's provider client.
 func providerClient(destinations catalog.Destinations, standIn string) (*http.Client, error) {
 	protocols := &http.Protocols{}
 	protocols.SetHTTP1(true)
-	transport := providerTransport{destinations: destinations, next: &http.Transport{Proxy: nil,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Protocols: protocols, DisableKeepAlives: true,
-		TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, MaxResponseHeaderBytes: 32768,
-		DisableCompression: true}}
+	transport := providerTransport{destinations: destinations, next: &http.Transport{
+		Proxy:           nil,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		Protocols:       protocols,
+		// A reused connection could be retried without the harness seeing it.
+		DisableKeepAlives:      true,
+		TLSHandshakeTimeout:    5 * time.Second,
+		ResponseHeaderTimeout:  10 * time.Second,
+		MaxResponseHeaderBytes: 32768,
+		// Response limits count the bytes the provider sends.
+		DisableCompression: true,
+	}}
 	if standIn != "" {
 		u, err := url.Parse(standIn)
 		if err != nil || u.Scheme != "http" || u.Path != "" || !net.ParseIP(u.Hostname()).IsLoopback() {

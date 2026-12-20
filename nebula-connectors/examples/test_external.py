@@ -43,6 +43,7 @@ class ExternalTests(unittest.TestCase):
         scenario = json.loads(FIXTURE.read_text())
         scenario["steps"] = []
         reached, released = threading.Event(), threading.Event()
+        self.addCleanup(released.set)
 
         def interrupt(child, input=None):
             child.stdin.write(input)
@@ -61,10 +62,9 @@ class ExternalTests(unittest.TestCase):
                   patch.object(subprocess.Popen, "communicate", interrupt), provider("github", {"user.get": hold})):
                 with self.assertRaises(KeyboardInterrupt):
                     live.run(scenario, "test-only", [sys.executable, str(EXAMPLE)])
-                released.set()
             self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_external_live_capture(self):
+    def test_external_live_capture_matches_its_fixture(self):
         fixture = json.loads(FIXTURE.read_text())
         scenario = dict(fixture, steps=[])
         with provider("github", {step["operation"]: step["reply"] for step in fixture["steps"]}):

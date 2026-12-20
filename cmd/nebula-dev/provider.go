@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
@@ -30,16 +31,14 @@ func (s *service) provider(ctx context.Context, w http.ResponseWriter, req objec
 	switch {
 	case s.live:
 		var err error
-		reply, err = s.send(ctx, plan, func(reply any) {
-			if file == nil {
-				s.capture.Steps = append(s.capture.Steps, step{Operation: name, Arguments: args, Reply: reply})
-				return
-			}
+		if reply, err = s.send(ctx, plan); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if file == nil {
+			s.capture.Steps = append(s.capture.Steps, step{Operation: name, Arguments: args, Reply: reply})
+		} else {
 			replies, _ := s.capture.Transfers[file.Filename].([]any)
 			s.capture.Transfers[file.Filename] = append(replies, reply)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	case file != nil:
 		reply = s.Transfers[file.Filename]
@@ -69,7 +68,15 @@ func (s *service) provider(ctx context.Context, w http.ResponseWriter, req objec
 				result[key] = v
 			}
 		}
-		w.WriteHeader(502)
+		if result["retryable"] == true {
+			seconds, _ := strconv.ParseInt(fmt.Sprint(result["retry_after_seconds"]), 10, 64)
+			w.Header().Set("Retry-After", strconv.FormatInt(max(1, seconds), 10))
+		}
+		if fmt.Sprint(status) == "429" {
+			w.WriteHeader(http.StatusTooManyRequests)
+		} else {
+			w.WriteHeader(http.StatusBadGateway)
+		}
 		return result, nil
 	}
 	if file != nil {

@@ -34,7 +34,7 @@ type transfer struct {
 
 type service struct {
 	scenario
-	mu, sending                       sync.Mutex
+	mu                                sync.Mutex
 	decoder                           *protocol.Decoder
 	catalog                           *catalog.Catalog
 	filter                            scope.Filter
@@ -47,6 +47,8 @@ type service struct {
 	token                             string
 	cursors                           map[string]issuedCursor
 	capture                           scenario
+	// sending keeps live provider requests to one at a time, so a capture replays in order.
+	sending sync.Mutex
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {

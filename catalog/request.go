@@ -37,8 +37,7 @@ func (c *Catalog) BoundedPlan(selected scope.Filter, input Request, caller strin
 	return plan, nil
 }
 
-// NewRequest constructs a single request. The caller owns authorization and redirect handling.
-func (p Plan) NewRequest(ctx context.Context, heldCursor string) (*http.Request, error) {
+func (p Plan) newRequest(ctx context.Context, heldCursor string) (*http.Request, error) {
 	body := p.Body
 	if p.Cursor != nil && p.Cursor.Held {
 		var err error
@@ -82,11 +81,11 @@ func Index(catalogs []*Catalog) (map[string]*Catalog, Destinations, error) {
 	return index, Destinations{Hosts: slices.Collect(maps.Keys(hosts)), Redirects: slices.Collect(maps.Keys(redirects))}, nil
 }
 
-// ReadResponse reads a response body up to the plan's limit and reports
+// readResponse reads a response body up to the plan's limit and reports
 // whether the body exceeds it. A file with a declared length is read into a
 // buffer of exactly that size, so a large file is held once, and one declared
 // over the limit is not read at all.
-func ReadResponse(response *http.Response, plan Plan) ([]byte, bool, error) {
+func readResponse(response *http.Response, plan Plan) ([]byte, bool, error) {
 	if plan.File && response.StatusCode < 300 && response.ContentLength >= 0 {
 		if response.ContentLength > plan.MaxResponseBytes {
 			return nil, true, nil
@@ -99,10 +98,10 @@ func ReadResponse(response *http.Response, plan Plan) ([]byte, bool, error) {
 	return body, len(body) > int(plan.MaxResponseBytes), err
 }
 
-// FollowRedirect requests a redirect's target, such as a pre-authorized
+// followRedirect requests a redirect's target, such as a pre-authorized
 // download URL, without the provider credential. The target must be HTTPS on
 // a host the operation allows.
-func FollowRedirect(ctx context.Context, client *http.Client, redirect *http.Response, hosts []string) (*http.Response, error) {
+func followRedirect(ctx context.Context, client *http.Client, redirect *http.Response, hosts []string) (*http.Response, error) {
 	location, err := redirect.Location()
 	_, _ = io.Copy(io.Discard, io.LimitReader(redirect.Body, 65536))
 	redirect.Body.Close()

@@ -1,6 +1,7 @@
 """Capture a live inventory or change feed from one test account through the Go harness. Run from the repository root."""
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -11,8 +12,8 @@ import sys
 import tempfile
 
 HARNESS = ["go", "run", "./cmd/nebula-dev"]
-PROVIDERS = sorted(json.loads(path.read_text())["provider"]
-                   for path in (Path(__file__).resolve().parents[1] / "policies").glob("*-v1.json"))
+POLICIES = Path(__file__).resolve().parents[1] / "policies"
+PROVIDERS = sorted(json.loads(path.read_text())["provider"] for path in POLICIES.glob("*-v1.json"))
 
 
 def interrupted(signum, frame):
@@ -23,7 +24,6 @@ def run(scenario, token, external=None, previous=None):
     """Run the connector against the provider and return the harness result.
 
     Its "capture" replays the run, and its "state" is "failed" when the run did not seal.
-    The harness ends the run at its deadline and still returns the capture.
     """
     command = [*HARNESS, "--pipe"]
     if previous:
@@ -38,12 +38,8 @@ def run(scenario, token, external=None, previous=None):
         try:
             output, _ = child.communicate(f"{json.dumps(scenario)}\n{json.dumps({'access_token': token})}\n")
         finally:
-            # A deadline stops only the connector's direct child, which can
-            # leave the bundled runner behind cargo.
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
     if not output:
         raise ValueError("harness exited without a result")
     return json.loads(output)

@@ -30,17 +30,12 @@ func liveService(t *testing.T, provider string, containers []string, handler htt
 	}
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	_, destinations, err := catalog.Index([]*catalog.Catalog{c})
-	if err != nil {
+	t.Setenv("NEBULA_DEV_PROVIDER_URL", server.URL)
+	s := &service{bearer: "local", started: true, live: true, catalog: c, cursors: map[string]issuedCursor{}, filter: scope.Filter{Containers: containers}}
+	if err := s.goLive(json.NewDecoder(strings.NewReader(`{"access_token":"token"}`))); err != nil {
 		t.Fatal(err)
 	}
-	client, err := providerClient(destinations, server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &service{bearer: "local", started: true, live: true, catalog: c, client: client, token: "token",
-		cursors: map[string]issuedCursor{}, filter: scope.Filter{Containers: containers},
-		capture: scenario{Steps: []step{}, Transfers: map[string]any{}, Eligibility: map[string]any{}}}
+	return s
 }
 
 func request(s *service, operation, arguments string) *httptest.ResponseRecorder {
@@ -88,13 +83,14 @@ func TestLiveProviderErrorIsAnsweredAsTheHostedServiceAndCaptured(t *testing.T) 
 		w.Header().Set("Retry-After", "3")
 		w.WriteHeader(429)
 	})
-	live := request(s, "user.get", `{}`)
 	want := `{"attempt_id":"a","code":"provider_rejected","provider_status":429,"retry_after_seconds":3,"retryable":true}`
-	if live.Code != 502 || strings.TrimSpace(live.Body.String()) != want {
-		t.Fatalf("%d %s", live.Code, live.Body)
-	}
-	if again := replay(t, s, "user.get", `{}`); again.Code != 502 || again.Body.String() != live.Body.String() {
-		t.Fatalf("replay %d %s", again.Code, again.Body)
+	for name, answer := range map[string]*httptest.ResponseRecorder{
+		"live":   request(s, "user.get", `{}`),
+		"replay": replay(t, s, "user.get", `{}`),
+	} {
+		if answer.Code != 429 || answer.Header().Get("Retry-After") != "3" || strings.TrimSpace(answer.Body.String()) != want {
+			t.Errorf("%s: %d Retry-After %q %s", name, answer.Code, answer.Header().Get("Retry-After"), answer.Body)
+		}
 	}
 }
 
@@ -112,14 +108,17 @@ func TestLiveChangeFeedPresentsOnlyACursorTheHarnessIssued(t *testing.T) {
 	byReference := func(cursor string) int {
 		return request(s, "files.list_folder_changes_by_reference", `{"folder":"id:F1","cursor_sha256":"`+digest([]byte(cursor))+`"}`).Code
 	}
-	for _, refused := range []int{
-		request(s, "files.list_folder_continue", `{"cursor":"unissued"}`).Code,
-		request(s, "files.list_folder_continue", `{"cursor":"unselected"}`).Code,
-		byReference("unissued"),
+	for name, code := range map[string]int{
+		"continuing an unissued cursor":           request(s, "files.list_folder_continue", `{"cursor":"unissued"}`).Code,
+		"continuing an unselected folder":         request(s, "files.list_folder_continue", `{"cursor":"unselected"}`).Code,
+		"naming an unissued cursor by its digest": byReference("unissued"),
 	} {
-		if refused != 400 || len(bodies) != 1 {
-			t.Fatalf("unissued or unselected cursor: %d after %d provider requests", refused, len(bodies))
+		if code != 400 {
+			t.Errorf("%s: %d", name, code)
 		}
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("refused cursors reached the provider: %q", bodies)
 	}
 	if changes := byReference("c1"); changes != 200 || len(bodies) != 2 || !strings.Contains(bodies[1], `"cursor":"c1"`) {
 		t.Fatalf("changes %d, provider received %q", changes, bodies)
@@ -131,7 +130,9 @@ func TestLiveChangeFeedPresentsOnlyACursorTheHarnessIssued(t *testing.T) {
 
 func TestLiveReplyAfterTheConnectorLeftIsNotCaptured(t *testing.T) {
 	connector, leave := context.WithCancel(context.Background())
+	reached := false
 	s := liveService(t, "github", []string{"acme/web"}, func(w http.ResponseWriter, r *http.Request) {
+		reached = true
 		leave()
 		w.Write([]byte(`{"id":1}`))
 	})
@@ -140,8 +141,25 @@ func TestLiveReplyAfterTheConnectorLeftIsNotCaptured(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer local")
 	r.Header.Set("Content-Type", "application/json")
 	s.ServeHTTP(httptest.NewRecorder(), r)
-	if len(s.capture.Steps) != 0 {
-		t.Fatalf("captured %v", s.capture.Steps)
+	if !reached || len(s.capture.Steps) != 0 {
+		t.Fatalf("provider reached %v, captured %v", reached, s.capture.Steps)
+	}
+}
+
+func TestLiveDownloadAndEligibilityCheckAreCaptured(t *testing.T) {
+	s := liveService(t, "onedrive", []string{"F1"}, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("file body"))
+	})
+	if check := post(s, "local", "application/json", "source-eligibility", `{"fence":1,"filename":"a.pdf","size_bytes":9}`); check.Code != 200 {
+		t.Fatalf("eligibility %d %s", check.Code, check.Body)
+	}
+	download := post(s, "local", "application/json", "transfers", `{"fence":1,"id":"a","operation":"items.original",
+		"arguments":{"file":"I1"},"object_id":"I1","revision":"r1","filename":"a.pdf","content_type":"application/pdf"}`)
+	transfer := object{"byte_length": 9, "sha256": digest([]byte("file body"))}
+	eligibility := object{"eligible": true, "max_bytes": catalog.MaxFileBytes, "reason": nil}
+	if download.Code != 200 || !reflect.DeepEqual(s.capture.Transfers, map[string]any{"a.pdf": []any{transfer}}) ||
+		!reflect.DeepEqual(s.capture.Eligibility, map[string]any{"a.pdf": eligibility}) {
+		t.Fatalf("download %d %s, captured %v and %v", download.Code, download.Body, s.capture.Transfers, s.capture.Eligibility)
 	}
 }
 
@@ -154,10 +172,15 @@ func TestLiveRequestLeavesLeaseRenewalUnblocked(t *testing.T) {
 		w.Write([]byte(`{"id":1}`))
 	})
 	t.Cleanup(func() { released.Do(func() { close(release) }) })
-	requested := make(chan int)
+	requested, renewed := make(chan int, 1), make(chan int, 1)
 	go func() { requested <- request(s, "user.get", `{}`).Code }()
-	<-arrived
-	renewed := make(chan int)
+	select {
+	case <-arrived:
+	case code := <-requested:
+		t.Fatalf("request ended with %d before reaching the provider", code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("request never reached the provider")
+	}
 	go func() { renewed <- post(s, "local", "application/json", "renew", `{"fence":1}`).Code }()
 	select {
 	case code := <-renewed:
@@ -168,8 +191,13 @@ func TestLiveRequestLeavesLeaseRenewalUnblocked(t *testing.T) {
 		t.Fatal("renewal waited for the provider")
 	}
 	released.Do(func() { close(release) })
-	if code := <-requested; code != 200 {
-		t.Errorf("request: %d", code)
+	select {
+	case code := <-requested:
+		if code != 200 {
+			t.Errorf("request: %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("request never finished")
 	}
 }
 

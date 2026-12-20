@@ -387,7 +387,7 @@ func TestReferencePlanPresentsTheDigestAndLeavesTheBodyToAdmission(t *testing.T)
 	if err != nil || *p.Cursor != (ListingCursor{Presented: reference, Container: "selected", Reply: "cursor", Held: true}) || p.Body != nil {
 		t.Fatalf("reference plan %+v %s %v", p.Cursor, p.Body, err)
 	}
-	req, err := p.NewRequest(t.Context(), "AAc1")
+	req, err := p.newRequest(t.Context(), "AAc1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -32,13 +32,22 @@ type Exchange struct {
 	ProviderError string
 }
 
-// Send sends a request built from plan and classifies the provider's answer.
-// It follows a redirect, such as a pre-authorized download URL, only when the
-// plan names hosts it may lead to. The client must not follow redirects itself.
-func Send(ctx context.Context, client *http.Client, request *http.Request, plan Plan) Exchange {
+// Send requests plan, with token as the bearer when the plan names one and
+// heldCursor when the plan presents a cursor by reference, and classifies the
+// provider's answer. It follows a redirect, such as a pre-authorized download
+// URL, only to hosts the plan allows and without the token. The client must not
+// follow redirects itself.
+func Send(ctx context.Context, client *http.Client, plan Plan, heldCursor, token string) Exchange {
+	request, err := plan.newRequest(ctx, heldCursor)
+	if err != nil {
+		return Exchange{State: "failed", Failure: "request_invalid"}
+	}
+	if plan.Credential == "bearer" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	response, err := client.Do(request)
 	if err == nil && len(plan.RedirectHosts) > 0 && response.StatusCode >= 300 && response.StatusCode < 400 {
-		response, err = FollowRedirect(ctx, client, response, plan.RedirectHosts)
+		response, err = followRedirect(ctx, client, response, plan.RedirectHosts)
 		if errors.Is(err, ErrDestination) {
 			return Exchange{State: "failed", Failure: "redirect_not_permitted"}
 		}
@@ -47,7 +56,7 @@ func Send(ctx context.Context, client *http.Client, request *http.Request, plan 
 		return Exchange{State: "uncertain", Failure: "transport_failed"}
 	}
 	defer response.Body.Close()
-	body, overLimit, err := ReadResponse(response, plan)
+	body, overLimit, err := readResponse(response, plan)
 	digest := sha256.Sum256(body)
 	exchange := Exchange{State: "complete", Status: response.StatusCode, Body: body, SHA256: hex.EncodeToString(digest[:]),
 		RequestID: ProviderRequestID(response.Header), RetryAfter: RetryAfter(response, time.Now())}
@@ -110,9 +119,16 @@ func RetryAfter(response *http.Response, now time.Time) time.Duration {
 	return time.Minute
 }
 
-// IssuedCursor returns the SHA-256 of the cursor in a reply's field and, when
-// the service can hold it, the cursor itself.
-func IssuedCursor(body []byte, field string) (digest, held string) {
+// IssuedCursor returns the SHA-256 of the cursor a completed listing's reply
+// issued and, when the service can hold it, the cursor itself.
+func (e Exchange) IssuedCursor(plan Plan) (digest, held string) {
+	if plan.Cursor == nil || e.State != "complete" {
+		return "", ""
+	}
+	return issuedCursor(e.Body, plan.Cursor.Reply)
+}
+
+func issuedCursor(body []byte, field string) (digest, held string) {
 	var reply map[string]json.RawMessage
 	var cursor string
 	if json.Unmarshal(body, &reply) != nil || json.Unmarshal(reply[field], &cursor) != nil || cursor == "" {
@@ -139,9 +155,6 @@ func ValidProviderErrorCode(code string) bool {
 	return true
 }
 
-// providerErrorCode reads a provider's error code from its reply: Slack's
-// "error" beside "ok": false, or the first reason in a Google error, such as
-// rateLimitExceeded, as rate_limit_exceeded.
 func providerErrorCode(body []byte) string {
 	var slack struct {
 		OK    *bool  `json:"ok"`

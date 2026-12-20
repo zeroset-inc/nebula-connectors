@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,9 +25,13 @@ func (t toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+type answer func(*http.Request) (*http.Response, error)
+
+func (f answer) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func exchangePlan(kind string, limit int64, redirects ...string) Plan {
 	return Plan{Method: "GET", URL: &url.URL{Scheme: "https", Host: "api.example.com", Path: "/item"}, Headers: http.Header{},
-		MaxResponseBytes: limit, Text: kind == "text", File: kind == "file", RedirectHosts: redirects}
+		Credential: "bearer", MaxResponseBytes: limit, Text: kind == "text", File: kind == "file", RedirectHosts: redirects}
 }
 
 func send(t *testing.T, plan Plan, handler http.HandlerFunc) Exchange {
@@ -34,12 +40,7 @@ func send(t *testing.T, plan Plan, handler http.HandlerFunc) Exchange {
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
 	client := &http.Client{Transport: toServer{target}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	request, err := plan.NewRequest(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer token")
-	return Send(context.Background(), client, request, plan)
+	return Send(context.Background(), client, plan, "", "token")
 }
 
 func reply(status int, body string, headers ...string) http.HandlerFunc {
@@ -64,9 +65,9 @@ func TestSendClassifiesProviderAnswers(t *testing.T) {
 		retryable         bool
 		retryAfterSeconds int64
 	}{
-		"JSON reply":                     {"json", 64, reply(200, `{"a":1}`), "complete", "", 200, "", false, 0},
-		"Slack error in a 200 reply":     {"json", 64, reply(200, `{"ok":false,"error":"ratelimited"}`), "complete", "", 200, "ratelimited", false, 0},
+		"Slack error in a 200 reply":     {"json", 64, reply(200, `{"ok":false,"error":"not_in_channel"}`), "complete", "", 200, "not_in_channel", false, 0},
 		"Google rate limit":              {"json", 128, reply(403, googleError("rateLimitExceeded")), "failed", "provider_rejected", 403, "rate_limit_exceeded", true, 0},
+		"Google per-user rate limit":     {"json", 128, reply(403, googleError("userRateLimitExceeded")), "failed", "provider_rejected", 403, "user_rate_limit_exceeded", true, 0},
 		"Google daily limit":             {"json", 128, reply(403, googleError("dailyLimitExceeded")), "failed", "provider_rejected", 403, "daily_limit_exceeded", false, 0},
 		"throttled with a delay":         {"json", 64, reply(429, `{}`, "Retry-After", "7"), "failed", "provider_rejected", 429, "", true, 7},
 		"unavailable without a delay":    {"json", 64, reply(503, `{}`), "failed", "provider_rejected", 503, "", true, 60},
@@ -84,7 +85,8 @@ func TestSendClassifiesProviderAnswers(t *testing.T) {
 			got := send(t, exchangePlan(c.kind, c.limit), c.handler)
 			if got.State != c.state || got.Failure != c.failure || got.Status != c.status || got.ProviderError != c.providerError ||
 				got.Retryable() != c.retryable || got.RetryAfterSeconds() != c.retryAfterSeconds {
-				t.Fatalf("got %+v, retryable %v after %d s", got, got.Retryable(), got.RetryAfterSeconds())
+				t.Fatalf("got %s/%s status %d error %q, retryable %v after %d s",
+					got.State, got.Failure, got.Status, got.ProviderError, got.Retryable(), got.RetryAfterSeconds())
 			}
 		})
 	}
@@ -92,35 +94,34 @@ func TestSendClassifiesProviderAnswers(t *testing.T) {
 
 func TestSendReturnsTheBodyItsDigestAndRequestID(t *testing.T) {
 	got := send(t, exchangePlan("json", 64), reply(200, `{"a": 1}`, "X-Request-Id", "req-1"))
-	digest := sha256.Sum256([]byte(`{"a": 1}`))
-	if string(got.Body) != `{"a": 1}` || got.SHA256 != hex.EncodeToString(digest[:]) || got.RequestID != "req-1" {
-		t.Fatalf("got %+v", got)
+	if got.State != "complete" || got.Failure != "" || string(got.Body) != `{"a": 1}` || got.SHA256 != digestOf(`{"a": 1}`) || got.RequestID != "req-1" {
+		t.Fatalf("got %s/%s %q %s %q", got.State, got.Failure, got.Body, got.SHA256, got.RequestID)
 	}
 }
 
 func TestSendFollowsAnAllowedRedirectWithoutTheCredential(t *testing.T) {
-	var download []string
+	var seen []string
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		switch r.Host {
-		case "api.example.com":
-			w.Header().Set("Location", "https://"+r.URL.Query().Get("to")+"/f")
+		seen = append(seen, r.Host+" auth="+r.Header.Get("Authorization"))
+		if r.Host == "api.example.com" {
+			w.Header().Set("Location", r.URL.Query().Get("to"))
 			w.WriteHeader(302)
-		default:
-			download = append(download, r.Host+" "+r.Header.Get("Authorization"))
-			w.Write([]byte("file"))
+			return
 		}
+		w.Write([]byte("file"))
 	}
 	plan := exchangePlan("file", 64, "*.example.net")
-	plan.URL.RawQuery = "to=dl.example.net"
-	if got := send(t, plan, handler); got.State != "complete" || string(got.Body) != "file" {
-		t.Fatalf("got %+v", got)
-	}
-	plan.URL.RawQuery = "to=dl.example.org"
-	if got := send(t, plan, handler); got.State != "failed" || got.Failure != "redirect_not_permitted" || got.Status != 0 {
-		t.Fatalf("got %+v", got)
-	}
-	if strings.Join(download, ",") != "dl.example.net " {
-		t.Fatalf("redirect targets received %q", download)
+	for target, want := range map[string][2]string{
+		"https://dl.example.net/f": {"complete/ file", "api.example.com auth=Bearer token,dl.example.net auth="},
+		"https://dl.example.org/f": {"failed/redirect_not_permitted ", "api.example.com auth=Bearer token"},
+		"http://dl.example.net/f":  {"failed/redirect_not_permitted ", "api.example.com auth=Bearer token"},
+	} {
+		seen = nil
+		plan.URL.RawQuery = url.Values{"to": {target}}.Encode()
+		got := send(t, plan, handler)
+		if outcome := got.State + "/" + got.Failure + " " + string(got.Body); outcome != want[0] || strings.Join(seen, ",") != want[1] {
+			t.Fatalf("%s: got %q, requests %q", target, outcome, seen)
+		}
 	}
 }
 
@@ -132,24 +133,44 @@ func TestSendReportsALostAnswerAsUncertain(t *testing.T) {
 	if got := send(t, exchangePlan("json", 64), truncated); got.State != "uncertain" || got.Failure != "response_incomplete" || !got.Retryable() {
 		t.Fatalf("got %+v", got)
 	}
-	server := httptest.NewServer(reply(200, `{}`))
-	target, _ := url.Parse(server.URL)
-	server.Close()
-	plan := exchangePlan("json", 64)
-	request, _ := plan.NewRequest(context.Background(), "")
-	got := Send(context.Background(), &http.Client{Transport: toServer{target}}, request, plan)
+	unreachable := &http.Client{Transport: answer(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") })}
+	got := Send(context.Background(), unreachable, exchangePlan("json", 64), "", "token")
 	if got.State != "uncertain" || got.Failure != "transport_failed" || !got.Retryable() {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func TestProviderErrorCodesIncludeGoogleReasons(t *testing.T) {
+func TestSendReadsAFileOnlyWithinItsDeclaredLength(t *testing.T) {
+	file := func(declared int64, body io.ReadCloser) *http.Client {
+		return &http.Client{Transport: answer(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, ContentLength: declared, Body: body}, nil
+		})}
+	}
+	plan := exchangePlan("file", 8)
+	if got := Send(context.Background(), file(9, unreadBody{t}), plan, "", "token"); got.State != "failed" || got.Failure != "response_limit" || got.Retryable() {
+		t.Fatalf("declared over the limit: %+v", got)
+	}
+	got := Send(context.Background(), file(8, io.NopCloser(strings.NewReader("1234"))), plan, "", "token")
+	if got.State != "uncertain" || got.Failure != "response_incomplete" || string(got.Body) != "1234" || got.SHA256 != digestOf("1234") {
+		t.Fatalf("shorter than declared: %+v", got)
+	}
+}
+
+type unreadBody struct{ t *testing.T }
+
+func (b unreadBody) Read([]byte) (int, error) {
+	b.t.Error("a file declared over its limit was read")
+	return 0, io.EOF
+}
+
+func (unreadBody) Close() error { return nil }
+
+func TestProviderErrorCodeNeedsAFailedSlackReplyOrAValidGoogleReason(t *testing.T) {
 	for body, want := range map[string]string{
-		`{"ok":false,"error":"missing_scope"}`:                                   "missing_scope",
-		`{"error":{"code":403,"errors":[{"reason":"rateLimitExceeded"}]}}`:       "rate_limit_exceeded",
-		`{"error":{"code":403,"errors":[{"reason":"insufficientPermissions"}]}}`: "insufficient_permissions",
-		`{"ok":true}`:               "",
-		`{"error":"not an object"}`: "",
+		`{"ok":false,"error":"not_in_channel"}`:           "not_in_channel",
+		`{"ok":true,"error":"not_in_channel"}`:            "",
+		`{"error":"not_in_channel"}`:                      "",
+		`{"ok":false,"error":"Not In Channel"}`:           "",
 		`{"error":{"errors":[{"reason":"bad reason!"}]}}`: "",
 	} {
 		if got := providerErrorCode([]byte(body)); got != want {
@@ -158,7 +179,7 @@ func TestProviderErrorCodesIncludeGoogleReasons(t *testing.T) {
 	}
 }
 
-func TestRetryAfterAcceptsAFutureDate(t *testing.T) {
+func TestRetryAfterDateCountsFromNowOrFallsBackToAMinute(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	for value, want := range map[string]time.Duration{
 		now.Add(30 * time.Second).Format(http.TimeFormat): 30 * time.Second,
@@ -171,17 +192,22 @@ func TestRetryAfterAcceptsAFutureDate(t *testing.T) {
 	}
 }
 
-func TestIssuedCursorHoldsOnlyCursorsTheServiceCanStore(t *testing.T) {
-	long := strings.Repeat("c", MaxHeldCursorBytes+1)
+func TestIssuedCursorComesFromACompletedListingAndIsHeldOnlyWhenStorable(t *testing.T) {
+	listing := Plan{Cursor: &ListingCursor{Reply: "cursor"}}
+	exact, long := strings.Repeat("c", MaxHeldCursorBytes), strings.Repeat("c", MaxHeldCursorBytes+1)
 	for body, want := range map[string][2]string{
-		`{"cursor":"c1"}`:           {digestOf("c1"), "c1"},
-		`{"cursor":"` + long + `"}`: {digestOf(long), ""},
-		`{"cursor":7}`:              {"", ""},
-		`{"next":"c1"}`:             {"", ""},
+		`{"cursor":"c1"}`:            {digestOf("c1"), "c1"},
+		`{"cursor":"` + exact + `"}`: {digestOf(exact), exact},
+		`{"cursor":"` + long + `"}`:  {digestOf(long), ""},
+		`{"cursor":7}`:               {"", ""},
+		`{"next":"c1"}`:              {"", ""},
 	} {
-		if digest, held := IssuedCursor([]byte(body), "cursor"); digest != want[0] || held != want[1] {
-			t.Fatalf("%.40s: got %q %q", body, digest, held)
+		if digest, held := (Exchange{State: "complete", Body: []byte(body)}).IssuedCursor(listing); digest != want[0] || held != want[1] {
+			t.Fatalf("%.40s: got %q %.40q", body, digest, held)
 		}
+	}
+	if digest, _ := (Exchange{State: "failed", Body: []byte(`{"cursor":"c1"}`)}).IssuedCursor(listing); digest != "" {
+		t.Fatalf("a failed listing issued cursor %s", digest)
 	}
 }
 

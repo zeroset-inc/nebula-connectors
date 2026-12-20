@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -142,19 +143,18 @@ func run(args []string) error {
 		}
 	}
 	if len(command) == 0 {
-		build := exec.Command("cargo", "build", "--quiet", "--locked", "--bin", "nebula-connector")
-		build.Stderr = os.Stderr
-		if err := build.Run(); err != nil {
+		runner, err := buildRunner()
+		if err != nil {
 			return err
 		}
-		command = []string{"cargo", "run", "--quiet", "--locked", "--bin", "nebula-connector", "--", s.Provider, "run"}
+		command = []string{runner, s.Provider, "run"}
 	}
 	err = s.launch(command)
 	if err == nil && !s.sealed {
 		err = errors.New("connector exited without sealing a checkpointed run")
 	}
 	if err != nil && s.live {
-		return errors.Join(err, s.printFailedCapture())
+		return errors.Join(err, json.NewEncoder(os.Stdout).Encode(object{"state": "failed", "capture": s.capture}))
 	}
 	if err != nil {
 		return err
@@ -171,14 +171,27 @@ func run(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-// printFailedCapture prints the capture of a live run that did not seal, so
-// the provider failure that ended it can become a replay fixture.
-func (s *service) printFailedCapture() error {
-	return json.NewEncoder(os.Stdout).Encode(object{"state": "failed", "capture": s.capture})
+// buildRunner returns the bundled runner's executable. The harness runs it
+// directly, not through cargo run, so the run deadline stops the runner itself.
+func buildRunner() (string, error) {
+	build := exec.Command("cargo", "build", "--quiet", "--locked", "--bin", "nebula-connector", "--message-format=json-render-diagnostics")
+	build.Stderr = os.Stderr
+	output, err := build.Output()
+	if err != nil {
+		return "", err
+	}
+	for line := range bytes.Lines(output) {
+		var artifact struct {
+			Target     struct{ Name string }
+			Executable string
+		}
+		if json.Unmarshal(line, &artifact) == nil && artifact.Target.Name == "nebula-connector" && artifact.Executable != "" {
+			return artifact.Executable, nil
+		}
+	}
+	return "", errors.New("cargo built no nebula-connector executable")
 }
 
-// goLive reads the provider access token that follows the scenario and
-// prepares live mode to send provider requests and capture their replies.
 func (s *service) goLive(input *json.Decoder) error {
 	var credential struct {
 		AccessToken string `json:"access_token"`

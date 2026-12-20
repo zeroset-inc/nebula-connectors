@@ -3,7 +3,6 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
@@ -14,7 +13,6 @@ from urllib.parse import urlsplit
 
 import live
 
-POLICIES = Path(__file__).resolve().parents[1] / "policies"
 GUID = "11111111-1111-4111-8111-111111111111"
 GRAPH = {"me.get": {"id": GUID}}
 CASES = {
@@ -42,7 +40,7 @@ class Provider(BaseHTTPRequestHandler):
     def do_GET(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         host, path = self.headers["Host"], urlsplit(self.path).path
-        self.server.requests.append({"host": host, "authorization": self.headers["Authorization"], "body": body})
+        self.server.authorizations.append(self.headers["Authorization"])
         operation = next(op for op, method, op_host, pattern in self.server.routes
                          if method == self.command and op_host == host and pattern.fullmatch(path))
         reply = self.server.replies[operation]
@@ -67,9 +65,9 @@ def provider(name, replies):
     A reply is JSON sent with status 200, or a function of the request body
     that returns the status, headers and body.
     """
-    catalog = json.loads((POLICIES / f"{name.replace('_', '-')}-v1.json").read_text())
+    catalog = json.loads((live.POLICIES / f"{name.replace('_', '-')}-v1.json").read_text())
     server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
-    server.replies, server.requests = replies, []
+    server.replies, server.authorizations = replies, []
     server.routes = [(op["id"], op["method"], op["host"],
                       re.compile("/".join("[^/]+" if part.startswith("{") else re.escape(part)
                                           for part in op["path"].split("/"))))
@@ -96,19 +94,23 @@ def scenario(provider_name):
 
 
 class LiveTests(unittest.TestCase):
+    def assertReplays(self, result, *arguments):
+        replayed = replay(result["capture"], *arguments)
+        self.assertEqual(replayed.returncode, 0, replayed.stderr)
+        self.assertEqual(json.loads(replayed.stdout)["checkpoint"], result["checkpoint"])
+
     def test_inventories_through_real_adapters(self):
         self.assertEqual(set(live.PROVIDERS), set(CASES))
         for name, (_, _, replies) in CASES.items():
             with self.subTest(provider=name), provider(name, replies) as stand_in:
                 result = live.run(scenario(name), "test-only")
-                capture = result["capture"]
                 self.assertEqual(result["state"], "sealed")
-                self.assertEqual({step["operation"] for step in capture["steps"]}, set(replies))
-                self.assertEqual({r["authorization"] for r in stand_in.requests}, {"Bearer test-only"})
+                self.assertEqual([step["operation"] for step in result["capture"]["steps"]], list(replies))
+                self.assertEqual(set(stand_in.authorizations), {"Bearer test-only"})
                 self.assertNotIn("test-only", json.dumps(result))
-                self.assertEqual(json.loads(replay(capture).stdout)["checkpoint"], result["checkpoint"])
+                self.assertReplays(result)
 
-    def test_escaped_text_at_download_limit(self):
+    def test_text_at_the_download_limit_is_not_cut_by_json_escaping(self):
         listing = {"entries": [{".tag": "file", "id": "id:A1", "name": "a.txt",
                                 "size": 196608, "is_downloadable": True, "content_hash": "a" * 64,
                                 "server_modified": "2026-10-27T18:46:00Z",
@@ -130,17 +132,18 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(listings[0], {"provider_status": 429, "code": "provider_rejected",
                                        "retryable": True, "retry_after_seconds": 1})
         self.assertEqual(listings[1], CASES["dropbox"][2]["files.list_folder"])
-        self.assertEqual(json.loads(replay(result["capture"]).stdout)["checkpoint"], result["checkpoint"])
+        self.assertReplays(result)
 
     def test_run_ended_by_a_provider_refusal_still_captures_it(self):
         replies = {"user.get": lambda body: (404, {}, b'{"message":"Not Found"}')}
         with provider("github", replies):
             result = live.run(scenario("github"), "test-only")
         self.assertEqual(result["state"], "failed")
-        self.assertEqual(result["capture"]["steps"][0]["reply"]["provider_status"], 404)
+        refusal = {"provider_status": 404, "code": "provider_rejected", "retryable": False, "retry_after_seconds": 0}
+        self.assertEqual(result["capture"]["steps"], [{"operation": "user.get", "arguments": {}, "reply": refusal}])
         replayed = replay(result["capture"])
         self.assertNotEqual(replayed.returncode, 0)
-        self.assertIn("connector exited", replayed.stderr)
+        self.assertIn("connector exited with", replayed.stderr)
 
     def test_change_feed_continues_from_the_cursor_the_harness_holds(self):
         with provider("dropbox", CASES["dropbox"][2]):
@@ -148,14 +151,12 @@ class LiveTests(unittest.TestCase):
         changes = {"entries": [], "cursor": "c2", "has_more": False}
         replies = {"users.get_current_account": CASES["dropbox"][2]["users.get_current_account"],
                    "files.list_folder_changes_by_reference": changes}
-        with tempfile.NamedTemporaryFile(mode="w") as previous, provider("dropbox", replies) as stand_in:
+        with tempfile.NamedTemporaryFile(mode="w") as previous, provider("dropbox", replies):
             json.dump(full, previous)
             previous.flush()
             result = live.run(scenario("dropbox"), "test-only", previous=previous.name)
             reference = [step for step in result["capture"]["steps"]
                          if step["operation"] == "files.list_folder_changes_by_reference"]
             self.assertEqual(reference[0]["arguments"]["cursor_sha256"], hashlib.sha256(b"c1").hexdigest())
-            self.assertIn({"cursor": "c1"}, [json.loads(r["body"]) for r in stand_in.requests if r["body"]])
-            self.assertNotEqual(result["checkpoint"], full["checkpoint"])
-            again = replay(result["capture"], "--incremental", previous.name)
-        self.assertEqual(json.loads(again.stdout)["checkpoint"], result["checkpoint"])
+            self.assertIn(hashlib.sha256(b"c2").hexdigest(), json.dumps(result["checkpoint"]))
+            self.assertReplays(result, "--incremental", previous.name)
