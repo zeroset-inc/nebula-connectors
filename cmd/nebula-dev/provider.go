@@ -2,16 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
 )
 
-func (s *service) provider(w http.ResponseWriter, req object, input catalog.Request, file *transfer) (any, error) {
+func (s *service) provider(ctx context.Context, w http.ResponseWriter, req object, input catalog.Request, file *transfer) (any, error) {
 	id, name := input.ID, input.Operation
 	args, _ := req["arguments"].(object)
 	if id == "" || name == "" || args == nil || file != nil && (file.Filename == "" || file.ObjectID == "") {
@@ -28,32 +30,15 @@ func (s *service) provider(w http.ResponseWriter, req object, input catalog.Requ
 	var reply any
 	switch {
 	case s.live:
-		if plan.Credential != "bearer" || plan.Cursor != nil && plan.Cursor.Held {
-			return nil, catalog.ErrPolicy
+		var err error
+		if reply, err = s.send(ctx, plan); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		var body any
-		if len(plan.Body) > 0 {
-			body = string(plan.Body)
-		}
-		headers := map[string]string{}
-		for k := range plan.Headers {
-			headers[k] = plan.Headers.Get(k)
-		}
-		kind := "json"
-		if plan.File {
-			kind = "file"
-		} else if plan.Text {
-			kind = "text"
-		}
-		op := object{"id": name, "url": plan.URL.String(), "method": plan.Method, "headers": headers,
-			"body": body, "max_response_bytes": plan.MaxResponseBytes,
-			"timeout_seconds": plan.TimeoutSeconds, "response": kind,
-			"redirect_hosts": plan.RedirectHosts}
-		s.mu.Unlock()
-		err := s.exchange(object{"request": req, "plan": op}, &reply)
-		s.mu.Lock()
-		if err != nil {
-			return nil, err
+		if file == nil {
+			s.capture.Steps = append(s.capture.Steps, step{Operation: name, Arguments: args, Reply: reply})
+		} else {
+			replies, _ := s.capture.Transfers[file.Filename].([]any)
+			s.capture.Transfers[file.Filename] = append(replies, reply)
 		}
 	case file != nil:
 		reply = s.Transfers[file.Filename]
@@ -83,7 +68,15 @@ func (s *service) provider(w http.ResponseWriter, req object, input catalog.Requ
 				result[key] = v
 			}
 		}
-		w.WriteHeader(502)
+		if result["retryable"] == true {
+			seconds, _ := strconv.ParseInt(fmt.Sprint(result["retry_after_seconds"]), 10, 64)
+			w.Header().Set("Retry-After", strconv.FormatInt(max(1, seconds), 10))
+		}
+		if fmt.Sprint(status) == "429" {
+			w.WriteHeader(http.StatusTooManyRequests)
+		} else {
+			w.WriteHeader(http.StatusBadGateway)
+		}
 		return result, nil
 	}
 	if file != nil {
@@ -127,13 +120,4 @@ func (s *service) provider(w http.ResponseWriter, req object, input catalog.Requ
 		return nil, catalog.ErrPolicy
 	}
 	return object{"attempt_id": id, "status": 200, "sha256": digest(data), "byte_length": len(data), "body": reply}, nil
-}
-
-func (s *service) exchange(message object, reply *any) error {
-	s.pipe.Lock()
-	defer s.pipe.Unlock()
-	if err := json.NewEncoder(s.output).Encode(message); err != nil {
-		return err
-	}
-	return s.input.Decode(reply)
 }
