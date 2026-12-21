@@ -7,14 +7,49 @@ use std::{
 };
 
 use nebula_connector_sdk::{
-    ClientError, ConnectorError, Context,
+    ClientError, ConnectorError, Context, Page,
     client::{ProviderResponse, REQUEST_TIMEOUT, Transfer, TransferFile, Transferred},
+    connector::stable_id,
+    protocol::ConnectorEvent,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, ConnectorError>;
 pub(crate) type Response<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+pub(crate) fn page(
+    cursor: impl serde::Serialize,
+    events: Vec<ConnectorEvent>,
+    complete: bool,
+) -> Result<Page> {
+    Ok(Page {
+        cursor: serde_json::to_value(cursor).map_err(|_| ConnectorError::Response)?,
+        events,
+        complete,
+    })
+}
+
+pub(crate) fn observation_id(
+    context: &Context,
+    domain: &str,
+    object: &str,
+    revision: &str,
+) -> String {
+    let run = &context.run;
+    stable_id(
+        domain,
+        &[
+            run.scan_id.as_bytes(),
+            run.id.as_bytes(),
+            &run.fence.to_be_bytes(),
+            &run.next_sequence.to_be_bytes(),
+            context.authority.as_bytes(),
+            object.as_bytes(),
+            revision.as_bytes(),
+        ],
+    )
+}
 
 /// Reads through the broker; losing access to the requested resource is a
 /// permission failure for the whole run. Providers also answer some quota
@@ -48,6 +83,17 @@ pub(crate) async fn broker_read_bounded(
     arguments: Value,
     max_bytes: Option<u64>,
 ) -> std::result::Result<ProviderResponse, ClientError> {
+    broker_read_unless(context, operation, arguments, max_bytes, |_| false).await
+}
+
+/// Return failures matched by `settled` to the caller without retrying.
+pub(crate) async fn broker_read_unless(
+    context: &Context,
+    operation: &str,
+    arguments: Value,
+    max_bytes: Option<u64>,
+    settled: impl Fn(&ClientError) -> bool,
+) -> std::result::Result<ProviderResponse, ClientError> {
     for attempt in 0..ATTEMPTS {
         let answer = context
             .service
@@ -63,6 +109,9 @@ pub(crate) async fn broker_read_bounded(
             Ok(response) => return Ok(response),
             Err(error) => error,
         };
+        if settled(&error) {
+            return Err(error);
+        }
         match retry_pause(&error, attempt) {
             Some(pause) if attempt + 1 < ATTEMPTS && pause <= LONGEST_PAUSE => {
                 tokio::time::sleep(pause).await;
@@ -367,6 +416,11 @@ fn digits_value(text: &str) -> Result<i64> {
         return Err(ConnectorError::Response);
     }
     text.parse().map_err(|_| ConnectorError::Response)
+}
+
+/// One oversized metadata string makes the SDK reject the entire batch.
+pub(crate) fn metadata_string(text: &str) -> &str {
+    &text[..text.floor_char_boundary(1024)]
 }
 
 /// Decodes a URL query component's percent escapes.
