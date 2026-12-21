@@ -36,7 +36,7 @@ type Exchange struct {
 // heldCursor when the plan presents a cursor by reference, and classifies the
 // provider's answer. It follows a redirect, such as a pre-authorized download
 // URL, only to hosts the plan allows and without the token. The client must not
-// follow redirects itself.
+// follow redirects itself. NewProviderClient supplies this policy.
 func Send(ctx context.Context, client *http.Client, plan Plan, heldCursor, token string) Exchange {
 	request, err := plan.newRequest(ctx, heldCursor)
 	if err != nil {
@@ -89,6 +89,39 @@ func (e Exchange) Retryable() bool {
 // RetryAfterSeconds rounds the provider's requested delay up to whole seconds.
 func (e Exchange) RetryAfterSeconds() int64 {
 	return int64((e.RetryAfter + time.Second - 1) / time.Second)
+}
+
+// FailureReply is the connector-facing part of a failed exchange.
+// Captures omit the attempt ID so replay can use the new request's ID.
+type FailureReply struct {
+	AttemptID         string `json:"attempt_id,omitempty"`
+	ProviderStatus    int    `json:"provider_status"`
+	Code              string `json:"code"`
+	Retryable         bool   `json:"retryable"`
+	RetryAfterSeconds int64  `json:"retry_after_seconds"`
+}
+
+// FailureReply classifies a failure without exposing the provider's error or body.
+func (e Exchange) FailureReply(attemptID string) FailureReply {
+	return FailureReply{
+		AttemptID: attemptID, ProviderStatus: e.Status, Code: e.Failure,
+		Retryable: e.Retryable(), RetryAfterSeconds: e.RetryAfterSeconds(),
+	}
+}
+
+// HTTPStatus passes through throttling and treats other failures as gateway errors.
+func (f FailureReply) HTTPStatus() int {
+	if f.ProviderStatus == http.StatusTooManyRequests {
+		return http.StatusTooManyRequests
+	}
+	return http.StatusBadGateway
+}
+
+// SetRetryAfter gives retryable failures a minimum delay of one second.
+func (f FailureReply) SetRetryAfter(header http.Header) {
+	if f.Retryable {
+		header.Set("Retry-After", strconv.FormatInt(max(1, f.RetryAfterSeconds), 10))
+	}
 }
 
 // ProviderRequestID returns the provider's identifier for a request, from the

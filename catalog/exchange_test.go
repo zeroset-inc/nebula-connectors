@@ -14,17 +14,6 @@ import (
 	"time"
 )
 
-// toServer sends each request to a local server over HTTP and keeps the
-// provider host in the Host header, so a handler can tell providers apart.
-type toServer struct{ server *url.URL }
-
-func (t toServer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Host = r.URL.Host
-	r.URL.Scheme, r.URL.Host = t.server.Scheme, t.server.Host
-	return http.DefaultTransport.RoundTrip(r)
-}
-
 type answer func(*http.Request) (*http.Response, error)
 
 func (f answer) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -39,7 +28,11 @@ func send(t *testing.T, plan Plan, handler http.HandlerFunc) Exchange {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	target, _ := url.Parse(server.URL)
-	client := &http.Client{Transport: toServer{target}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	destinations := Destinations{Hosts: []string{plan.URL.Hostname()}, Redirects: plan.RedirectHosts}
+	client := NewProviderClient(destinations, ProviderClientOptions{Rewrite: func(r *http.Request) {
+		r.Host = r.URL.Host
+		r.URL.Scheme, r.URL.Host = target.Scheme, target.Host
+	}})
 	return Send(context.Background(), client, plan, "", "token")
 }
 

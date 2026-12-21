@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,8 +74,7 @@ func (s *service) admit(cursor *catalog.ListingCursor) (container, held string, 
 func fixtureReply(exchange catalog.Exchange, plan catalog.Plan) (any, error) {
 	switch {
 	case exchange.State != "complete":
-		return object{"provider_status": exchange.Status, "code": exchange.Failure,
-			"retryable": exchange.Retryable(), "retry_after_seconds": exchange.RetryAfterSeconds()}, nil
+		return exchange.FailureReply(""), nil
 	case plan.File:
 		return object{"byte_length": len(exchange.Body), "sha256": exchange.SHA256}, nil
 	case plan.Text:
@@ -89,50 +87,17 @@ func fixtureReply(exchange catalog.Exchange, plan catalog.Plan) (any, error) {
 	return body, err
 }
 
-// providerClient is configured like the hosted service's provider client.
 func providerClient(destinations catalog.Destinations, standIn string) (*http.Client, error) {
-	protocols := &http.Protocols{}
-	protocols.SetHTTP1(true)
-	transport := providerTransport{destinations: destinations, next: &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		Protocols:       protocols,
-		// A reused connection could be retried without the harness seeing it.
-		DisableKeepAlives:      true,
-		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  10 * time.Second,
-		MaxResponseHeaderBytes: 32768,
-		// Response limits count the bytes the provider sends.
-		DisableCompression: true,
-	}}
+	var opts catalog.ProviderClientOptions
 	if standIn != "" {
 		u, err := url.Parse(standIn)
 		if err != nil || u.Scheme != "http" || u.Path != "" || !net.ParseIP(u.Hostname()).IsLoopback() {
 			return nil, errors.New("NEBULA_DEV_PROVIDER_URL must be http:// and a loopback IP address")
 		}
-		transport.standIn = u
-	}
-	return &http.Client{Transport: transport, Timeout: 2 * time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
-}
-
-type providerTransport struct {
-	destinations catalog.Destinations
-	standIn      *url.URL
-	next         http.RoundTripper
-}
-
-func (t providerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if err := t.destinations.Validate(r.URL); err != nil {
-		if r.Body != nil {
-			r.Body.Close()
+		opts.Rewrite = func(r *http.Request) {
+			r.Host = r.URL.Host
+			r.URL.Scheme, r.URL.Host = u.Scheme, u.Host
 		}
-		return nil, err
 	}
-	if t.standIn != nil {
-		r = r.Clone(r.Context())
-		r.Host = r.URL.Host
-		r.URL.Scheme, r.URL.Host = t.standIn.Scheme, t.standIn.Host
-	}
-	return t.next.RoundTrip(r)
+	return catalog.NewProviderClient(destinations, opts), nil
 }
