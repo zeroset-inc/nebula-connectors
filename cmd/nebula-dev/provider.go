@@ -105,7 +105,7 @@ func (s *service) provider(ctx context.Context, w http.ResponseWriter, req objec
 	if text, ok := reply.(string); ok {
 		data = []byte(text)
 	} else {
-		// Measure compact provider JSON without expanding HTML into Unicode escapes.
+		// Escaping HTML would inflate the byte count used for the response limit.
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)

@@ -8,20 +8,21 @@ import (
 	"time"
 )
 
-// ProviderClientOptions controls how a caller reaches approved destinations.
+// ProviderClientOptions controls how the client reaches approved destinations.
+// The zero value uses the standard dialer with no per-host connection limit.
 type ProviderClientOptions struct {
 	DialContext     func(context.Context, string, string) (net.Conn, error)
 	MaxConnsPerHost int
-	// Rewrite routes a validated request to a test server. It receives a clone
-	// that may carry the provider credential.
+	// Rewrite is for test servers only. It runs after destination checks
+	// on a cloned request that may carry a provider credential.
 	Rewrite func(*http.Request)
 }
 
-// NewProviderClient checks every destination and leaves redirects to Send.
-// A nil DialContext uses the standard dialer.
+// NewProviderClient checks the URL and Host on each request and leaves
+// redirects to [Send].
 func NewProviderClient(destinations Destinations, opts ProviderClientOptions) *http.Client {
-	// A reused connection or HTTP/2 stream could retry a request without
-	// another admission or quota charge.
+	// Go can retry a request on a reused connection or over HTTP/2
+	// without another admission or quota charge.
 	protocols := &http.Protocols{}
 	protocols.SetHTTP1(true)
 	transport := &http.Transport{
