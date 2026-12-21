@@ -36,7 +36,7 @@ type Exchange struct {
 // heldCursor when the plan presents a cursor by reference, and classifies the
 // provider's answer. It follows a redirect, such as a pre-authorized download
 // URL, only to hosts the plan allows and without the token. The client must not
-// follow redirects itself.
+// follow redirects itself. [NewProviderClient] enforces this policy.
 func Send(ctx context.Context, client *http.Client, plan Plan, heldCursor, token string) Exchange {
 	request, err := plan.newRequest(ctx, heldCursor)
 	if err != nil {
@@ -89,6 +89,41 @@ func (e Exchange) Retryable() bool {
 // RetryAfterSeconds rounds the provider's requested delay up to whole seconds.
 func (e Exchange) RetryAfterSeconds() int64 {
 	return int64((e.RetryAfter + time.Second - 1) / time.Second)
+}
+
+// FailureReply contains the fields a connector may see after a failed exchange.
+type FailureReply struct {
+	AttemptID         string `json:"attempt_id,omitempty"`
+	ProviderStatus    int    `json:"provider_status"`
+	Code              string `json:"code"`
+	Retryable         bool   `json:"retryable"`
+	RetryAfterSeconds int64  `json:"retry_after_seconds"`
+}
+
+// FailureReply omits the provider's error details and response body.
+// Pass an empty attemptID for a capture so replay can supply its own ID.
+func (e Exchange) FailureReply(attemptID string) FailureReply {
+	return FailureReply{
+		AttemptID: attemptID, ProviderStatus: e.Status, Code: e.Failure,
+		Retryable: e.Retryable(), RetryAfterSeconds: e.RetryAfterSeconds(),
+	}
+}
+
+// HTTPStatus preserves a provider 429. Other failures return 502, including
+// retryable ones.
+func (f FailureReply) HTTPStatus() int {
+	if f.ProviderStatus == http.StatusTooManyRequests {
+		return http.StatusTooManyRequests
+	}
+	return http.StatusBadGateway
+}
+
+// SetRetryAfter applies a one-second minimum to the header for retryable
+// failures. The body retains the original delay.
+func (f FailureReply) SetRetryAfter(header http.Header) {
+	if f.Retryable {
+		header.Set("Retry-After", strconv.FormatInt(max(1, f.RetryAfterSeconds), 10))
+	}
 }
 
 // ProviderRequestID returns the provider's identifier for a request, from the

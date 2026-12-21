@@ -125,11 +125,13 @@ Use names, types and local structure to explain how the code works. Avoid
 comments that repeat names, narrate steps or record development history.
 Before removing a useful explanation, make its meaning clear in the code.
 
-Keep licenses, tool directives, public API documentation and executable
-examples. Explain safety requirements and provider constraints the code
-cannot express, such as when a provider invalidates a cursor.
+Preserve licenses, tool directives, public API documentation, executable
+examples and other documentation people or tools rely on. Use inline
+comments for safety requirements and external constraints the code cannot
+express, such as when a provider invalidates a cursor.
 
 In tests, add a short comment only when the name, setup and assertions
 leave out a fact a maintainer needs, such as which runner version produced
-a wire fixture. Put it beside the relevant choice. Explain shared context,
+a wire fixture or why one request must stay pending until another finishes.
+Put the comment beside the choice it explains. Describe shared context,
 such as the limits of a simulated provider, once above the group.

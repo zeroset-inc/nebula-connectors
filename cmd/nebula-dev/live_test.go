@@ -19,8 +19,7 @@ import (
 	"github.com/zeroset-inc/nebula-connectors/scope"
 )
 
-// liveService sends live provider requests to handler, which stands in for
-// every host in the provider's catalog.
+// One handler stands in for every host in the provider's catalog.
 func liveService(t *testing.T, provider string, containers []string, handler http.HandlerFunc) *service {
 	t.Helper()
 	t.Chdir("../..")
@@ -42,9 +41,7 @@ func request(s *service, operation, arguments string) *httptest.ResponseRecorder
 	return post(s, "local", "application/json", "requests", `{"fence":1,"id":"a","operation":"`+operation+`","arguments":`+arguments+`}`)
 }
 
-// replay answers the request again from the service's capture, as a fixture
-// saved from it would.
-func replay(t *testing.T, s *service, operation, arguments string) *httptest.ResponseRecorder {
+func replayCapture(t *testing.T, s *service, operation, arguments string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(s.capture)
 	if err != nil {
@@ -73,24 +70,55 @@ func TestLiveRequestSendsTheTokenAndCapturesTheReply(t *testing.T) {
 	if !reflect.DeepEqual(s.capture.Steps, want) {
 		t.Fatalf("capture %v", s.capture.Steps)
 	}
-	if again := replay(t, s, "user.get", `{}`); again.Body.String() != live.Body.String() {
+	if again := replayCapture(t, s, "user.get", `{}`); again.Body.String() != live.Body.String() {
 		t.Fatalf("replay %s, live %s", again.Body, live.Body)
 	}
 }
 
 func TestLiveProviderErrorIsAnsweredAsTheHostedServiceAndCaptured(t *testing.T) {
-	s := liveService(t, "github", []string{"acme/web"}, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "3")
-		w.WriteHeader(429)
-	})
-	want := `{"attempt_id":"a","code":"provider_rejected","provider_status":429,"retry_after_seconds":3,"retryable":true}`
-	for name, answer := range map[string]*httptest.ResponseRecorder{
-		"live":   request(s, "user.get", `{}`),
-		"replay": replay(t, s, "user.get", `{}`),
+	for name, tc := range map[string]struct {
+		providerStatus, status int
+		seconds                int
+		retryAfter             string
+	}{
+		"throttled":          {429, 429, 3, "3"},
+		"no suggested delay": {500, 502, 0, "1"},
 	} {
-		if answer.Code != 429 || answer.Header().Get("Retry-After") != "3" || strings.TrimSpace(answer.Body.String()) != want {
-			t.Errorf("%s: %d Retry-After %q %s", name, answer.Code, answer.Header().Get("Retry-After"), answer.Body)
-		}
+		t.Run(name, func(t *testing.T) {
+			s := liveService(t, "github", []string{"acme/web"}, func(w http.ResponseWriter, r *http.Request) {
+				if tc.seconds > 0 {
+					w.Header().Set("Retry-After", fmt.Sprint(tc.seconds))
+				}
+				w.WriteHeader(tc.providerStatus)
+			})
+			live := request(s, "user.get", `{}`)
+			want := object{"attempt_id": "a", "code": "provider_rejected", "provider_status": float64(tc.providerStatus),
+				"retry_after_seconds": float64(tc.seconds), "retryable": true}
+			for source, answer := range map[string]*httptest.ResponseRecorder{
+				"live": live, "replay": replayCapture(t, s, "user.get", `{}`),
+			} {
+				var body object
+				if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if answer.Code != tc.status || answer.Header().Get("Retry-After") != tc.retryAfter || !reflect.DeepEqual(body, want) {
+					t.Errorf("%s: %d Retry-After %q %s", source, answer.Code, answer.Header().Get("Retry-After"), answer.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestReplayUsesTheCurrentAttemptAndDefaultsMissingRetryFields(t *testing.T) {
+	s := githubService(t)
+	s.Steps = []step{{Operation: "user.get", Arguments: object{}, Reply: object{
+		"attempt_id": "old", "provider_status": json.Number("404"), "code": "provider_rejected",
+	}}}
+	w := request(s, "user.get", `{}`)
+	var body object
+	want := object{"attempt_id": "a", "provider_status": float64(404), "code": "provider_rejected", "retryable": false, "retry_after_seconds": float64(0)}
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || !reflect.DeepEqual(body, want) || w.Code != 502 || w.Header().Get("Retry-After") != "" {
+		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body)
 	}
 }
 

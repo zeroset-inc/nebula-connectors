@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 
 	"github.com/zeroset-inc/nebula-connectors/catalog"
@@ -61,23 +60,22 @@ func (s *service) provider(ctx context.Context, w http.ResponseWriter, req objec
 		s.operations = append(s.operations, req)
 	}
 	fields, _ := reply.(object)
-	if status, ok := fields["provider_status"]; ok {
-		result := object{"attempt_id": id, "provider_status": status, "code": fields["code"], "retryable": false, "retry_after_seconds": 0}
-		for _, key := range []string{"retryable", "retry_after_seconds"} {
-			if v, ok := fields[key]; ok {
-				result[key] = v
-			}
+	if _, ok := fields["provider_status"]; ok {
+		data, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
 		}
-		if result["retryable"] == true {
-			seconds, _ := strconv.ParseInt(fmt.Sprint(result["retry_after_seconds"]), 10, 64)
-			w.Header().Set("Retry-After", strconv.FormatInt(max(1, seconds), 10))
+		var failure catalog.FailureReply
+		if err := json.Unmarshal(data, &failure); err != nil {
+			return nil, invalid
 		}
-		if fmt.Sprint(status) == "429" {
-			w.WriteHeader(http.StatusTooManyRequests)
-		} else {
-			w.WriteHeader(http.StatusBadGateway)
-		}
-		return result, nil
+		reply = failure
+	}
+	if failure, ok := reply.(catalog.FailureReply); ok {
+		failure.AttemptID = id
+		failure.SetRetryAfter(w.Header())
+		w.WriteHeader(failure.HTTPStatus())
+		return failure, nil
 	}
 	if file != nil {
 		if code, ok := fields["status"].(json.Number); ok {
@@ -107,7 +105,7 @@ func (s *service) provider(ctx context.Context, w http.ResponseWriter, req objec
 	if text, ok := reply.(string); ok {
 		data = []byte(text)
 	} else {
-		// Measure compact provider JSON without expanding HTML into Unicode escapes.
+		// Escaping HTML would inflate the byte count used for the response limit.
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
