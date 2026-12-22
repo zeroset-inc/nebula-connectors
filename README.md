@@ -27,6 +27,29 @@ Nebula deployment is needed. See [CONTRIBUTING.md](CONTRIBUTING.md) to inspect
 events, test incremental sync or use a test account. To try a Python connector,
 see [Run an external command](CONTRIBUTING.md#run-an-external-command).
 
+## Watch agent sessions
+
+`nebula-watch` is a prototype that follows Claude Code transcripts and prints
+each turn as it happens. It is not a connector: it only reads local files,
+prints to stdout and sends nothing to Nebula.
+
+```sh
+go run ./cmd/nebula-watch -once -backfill -text   # this project's history, to read
+go run ./cmd/nebula-watch -state .nebula-dev/watch.json   # follow it as JSON lines
+```
+
+It covers sessions started in the current directory or below; choose others with
+`-project DIR` or `-all`. Without `-backfill` it skips turns begun before it first
+ran. A turn holds the prompt, the agent's replies and tool names with counts. It
+leaves out tool input and output, reasoning, subagent sessions and the text of
+automated prompts. A running turn repeats every `-progress` interval under the
+same `id` with a new `revision`; delivery is at least once, so receivers upsert
+by `id`.
+
+Known secret formats are redacted, but patterns miss others: treat the output as
+private. The transcript format is undocumented and changes between versions.
+A forked session may repeat its parent's turns under new IDs.
+
 ## Conformance
 
 Run the schema and fixture checks from the repository root:
