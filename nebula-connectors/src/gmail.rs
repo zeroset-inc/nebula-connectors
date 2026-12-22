@@ -670,7 +670,7 @@ fn message_events(
                 metadata["byte_length"] = size.into();
             }
             let payload = &message["payload"];
-            subject = crate::common::metadata_string(header(payload, "Subject")).to_owned();
+            subject = header(payload, "Subject").chars().take(1024).collect();
             let mut bodies = Bodies::default();
             collect_bodies(payload, 0, &mut bodies)?;
             let (body, media_type) = match (bodies.plain, bodies.html) {
@@ -728,8 +728,7 @@ fn message_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text { text, media_type } = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"gmail","message_id":id,"label_id":label,"subject":subject});
+            change["metadata"] = json!({"provider":"gmail","message_id":id,"label_id":label,"subject":crate::common::metadata_string(&subject)});
             change["content"] = json!({"kind":"text","text":text,"media_type":media_type,
                 "representation_version":REPRESENTATION});
         }

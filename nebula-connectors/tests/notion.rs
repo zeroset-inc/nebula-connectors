@@ -22,6 +22,7 @@ fn page(id: &str, title: &str, archived: bool) -> Value {
 
 #[tokio::test]
 async fn selected_pages_become_markdown_from_their_blocks_and_archived_pages_are_left_out() {
+    let title = "🚀".repeat(300);
     let mut list_item = text("bulleted_list_item", "Ship Friday");
     list_item["id"] = LIST.into();
     list_item["has_children"] = true.into();
@@ -30,7 +31,7 @@ async fn selected_pages_become_markdown_from_their_blocks_and_archived_pages_are
         WORKSPACE,
         vec![
             json!({"object":"user","type":"bot"}),
-            page(PAGE, "Launch plan", false),
+            page(PAGE, &title, false),
             json!({"results":[text("heading_2","Goals"),list_item,
                 {"id":"55555555-5555-5555-5555-555555555555","type":"child_page","has_children":true,"child_page":{"title":"Notes"}}],
                 "has_more":true,"next_cursor":"c2"}),
@@ -65,9 +66,13 @@ async fn selected_pages_become_markdown_from_their_blocks_and_archived_pages_are
     );
     let events = server.events().await;
     let launch = of_object(&events, PAGE);
+    assert_eq!(launch[0]["metadata"]["path"], format!("{PAGE}/{title}"));
+    assert_eq!(launch[1]["metadata"]["title"], "🚀".repeat(256));
     assert_eq!(
         launch[1]["content"]["text"],
-        "# Launch plan\n\n## Goals\n- Ship Friday\n  - [ ] Write docs\n[Page: Notes]\nRevenue up 4%\n"
+        format!(
+            "# {title}\n\n## Goals\n- Ship Friday\n  - [ ] Write docs\n[Page: Notes]\nRevenue up 4%\n"
+        )
     );
     assert_eq!(launch[1]["content"]["media_type"], "text/markdown");
     assert!(of_object(&events, ARCHIVED).is_empty());

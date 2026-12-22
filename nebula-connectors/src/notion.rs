@@ -143,7 +143,7 @@ fn plain(rich_text: &Value) -> String {
 }
 
 fn title(page: &Value) -> String {
-    let title = page["properties"]
+    page["properties"]
         .as_object()
         .and_then(|properties| {
             properties
@@ -152,8 +152,10 @@ fn title(page: &Value) -> String {
         })
         .map(|property| plain(&property["title"]))
         .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "Untitled".into());
-    crate::common::metadata_string(&title).to_owned()
+        .unwrap_or_else(|| "Untitled".into())
+        .chars()
+        .take(1024)
+        .collect()
 }
 
 /// One block as a Markdown line, or None for blocks without text.
@@ -369,7 +371,7 @@ async fn page_events(context: &Context, page: &str, info: &Value) -> Result<Vec<
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if kind == "upsert" {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] = json!({"provider":"notion","page_id":page,"title":title});
+            change["metadata"] = json!({"provider":"notion","page_id":page,"title":crate::common::metadata_string(&title)});
             change["content"] = json!({"kind":"text","text":collector.text,"media_type":"text/markdown",
                 "representation_version":REPRESENTATION});
         }

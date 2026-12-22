@@ -513,14 +513,10 @@ mod tests {
         assert_eq!(metadata_string(&"a".repeat(1025)), "a".repeat(1024));
         for c in ["é", "語", "😀"] {
             let prefix = "a".repeat(1024 - c.len());
-            assert_eq!(
-                metadata_string(&format!("{prefix}{c}b")),
-                format!("{prefix}{c}")
-            );
-            assert_eq!(
-                metadata_string(&format!("{prefix}a{c}")),
-                format!("{prefix}a")
-            );
+            let exact = format!("{prefix}{c}");
+            let short = format!("{prefix}a");
+            assert_eq!(metadata_string(&format!("{exact}b")), exact);
+            assert_eq!(metadata_string(&format!("{short}{c}")), short);
         }
     }
 }

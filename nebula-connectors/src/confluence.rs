@@ -202,8 +202,12 @@ async fn page_events(
             version = found["version"]["number"]
                 .as_u64()
                 .ok_or(ConnectorError::Response)?;
-            title = crate::common::metadata_string(found["title"].as_str().unwrap_or("Untitled"))
-                .to_owned();
+            title = found["title"]
+                .as_str()
+                .unwrap_or("Untitled")
+                .chars()
+                .take(1024)
+                .collect();
             metadata["created_at_ms"] = timestamp_ms(
                 found["createdAt"]
                     .as_str()
@@ -273,8 +277,7 @@ async fn page_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text(text) = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"confluence","page_id":id,"space_id":space,"title":title});
+            change["metadata"] = json!({"provider":"confluence","page_id":id,"space_id":space,"title":crate::common::metadata_string(&title)});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/html",
                 "representation_version":REPRESENTATION});
         }
