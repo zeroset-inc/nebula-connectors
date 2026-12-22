@@ -67,13 +67,13 @@ func (f *fixture) watch(backfill bool, projects ...string) *watcher {
 	if projects == nil {
 		projects = []string{"/work/app"}
 	}
-	w, err := newWatcher(f.root, projects, f.state, backfill)
+	w, err := newWatcher(f.root, projects, f.state, "", backfill)
 	if err != nil {
 		f.Fatal(err)
 	}
 	w.progress = 30 * time.Second
 	w.now = func() time.Time { return f.clock }
-	w.emit = func(turn Turn) error { f.turns = append(f.turns, turn); return nil }
+	w.emit = func(turn Turn, _ int) error { f.turns = append(f.turns, turn); return nil }
 	return w
 }
 
@@ -172,7 +172,7 @@ func TestFailedWriteIsSentAgain(t *testing.T) {
 	f := newFixture(t)
 	w := f.watch(true)
 	f.append(record("user", "u1", "one", nil), reply("a1", "done", "end_turn"), record("user", "u2", "two", nil))
-	w.emit = func(Turn) error { return &fs.PathError{Op: "write", Path: "stdout", Err: fs.ErrClosed} }
+	w.emit = func(Turn, int) error { return &fs.PathError{Op: "write", Path: "stdout", Err: fs.ErrClosed} }
 	if err := w.poll(false); !errors.Is(err, errEmit) {
 		t.Fatalf("write failure was not reported: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestFailedWriteIsSentAgain(t *testing.T) {
 func TestHistoryAndProjectSelection(t *testing.T) {
 	f := newFixture(t)
 	f.append(record("user", "u1", "old", nil), reply("a1", "done", "end_turn"))
-	w, err := newWatcher(f.root, []string{"/work/app"}, f.state, false)
+	w, err := newWatcher(f.root, []string{"/work/app"}, f.state, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

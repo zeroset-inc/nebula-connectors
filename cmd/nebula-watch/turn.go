@@ -81,6 +81,9 @@ func (t Turn) clean() Turn {
 }
 
 func cut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
 	for limit > 0 && !utf8.RuneStart(text[limit]) {
 		limit--
 	}

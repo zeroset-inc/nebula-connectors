@@ -16,21 +16,24 @@ import (
 const allProjects = "*"
 
 // errEmit stops the watcher before it saves a position past an unsent turn.
-var errEmit = errors.New("could not write a turn")
+var errEmit = errors.New("could not send a turn")
 
 // state is what a restart needs. It holds positions and hashes, never text.
 type state struct {
 	Version int `json:"version"`
+	// Destination is where the turns went; empty when they were printed.
+	Destination string `json:"destination,omitempty"`
 	// Since is when each project was first watched; earlier turns are not sent.
 	Since map[string]time.Time `json:"since"`
 	Files map[string]position  `json:"files"`
 }
 
 // position points at the start of a file's latest turn, so a restart rereads
-// that turn whole and Sent tells whether it has changed.
+// that turn whole. Sent and Messages describe what was last sent of it.
 type position struct {
-	Offset int64  `json:"offset"`
-	Sent   string `json:"sent,omitempty"`
+	Offset   int64  `json:"offset"`
+	Sent     string `json:"sent,omitempty"`
+	Messages int    `json:"messages,omitempty"`
 }
 
 type tail struct {
@@ -45,21 +48,31 @@ type watcher struct {
 	root     string
 	projects []string
 	progress time.Duration
-	emit     func(Turn) error
-	now      func() time.Time
+	// finished holds turns back until they end, for a receiver that cannot
+	// replace what it was sent.
+	finished bool
+	// emit sends a turn, whose first messages the receiver may already have.
+	emit func(turn Turn, sent int) error
+	now  func() time.Time
+	log  func(format string, args ...any)
 
 	statePath string
 	state     state
 	tails     map[string]*tail
 	ignored   map[string]bool
 	malformed int
+
+	failures int
+	paused   time.Time
+	held     map[string]time.Time
 }
 
-func newWatcher(root string, projects []string, statePath string, backfill bool) (*watcher, error) {
+func newWatcher(root string, projects []string, statePath, destination string, backfill bool) (*watcher, error) {
 	w := &watcher{
 		root: root, projects: projects, statePath: statePath, now: time.Now,
-		state: state{Version: 1, Since: map[string]time.Time{}, Files: map[string]position{}},
+		state: state{Version: 1, Destination: destination, Since: map[string]time.Time{}, Files: map[string]position{}},
 		tails: map[string]*tail{}, ignored: map[string]bool{},
+		held: map[string]time.Time{}, log: func(string, ...any) {},
 	}
 	if statePath != "" {
 		data, err := os.ReadFile(statePath)
@@ -67,6 +80,9 @@ func newWatcher(root string, projects []string, statePath string, backfill bool)
 			var saved state
 			if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Since == nil || saved.Files == nil {
 				return nil, errors.New("unreadable state file: " + statePath)
+			}
+			if saved.Destination != destination {
+				return nil, errors.New("state file belongs to another destination: " + statePath)
 			}
 			w.state = saved
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -98,16 +114,54 @@ func (w *watcher) poll(last bool) error {
 		return err
 	}
 	for _, path := range files {
-		if w.ignored[path] {
+		if w.now().Before(w.paused) {
+			break
+		}
+		if w.ignored[path] || w.now().Before(w.held[path]) {
 			continue
 		}
 		// One unreadable or just-deleted file must not stop the others.
 		err := w.follow(path, last)
+		var later *deferred
+		if errors.As(err, &later) {
+			w.postpone(path, later)
+			continue
+		}
+		delete(w.held, path)
 		if err != nil && (errors.Is(err, errEmit) || !errors.As(err, new(*fs.PathError))) {
 			return err
 		}
 	}
 	return w.save()
+}
+
+// postpone keeps the position before the unsent turn and forgets what was read
+// past it, so the next attempt reads and sends that turn again.
+func (w *watcher) postpone(path string, cause *deferred) {
+	w.state.Files[path] = w.tails[path].position
+	delete(w.tails, path)
+	wait := cause.after
+	if cause.all {
+		w.failures++
+		wait = max(wait, min(time.Second<<min(w.failures-1, 6), time.Minute))
+		w.paused = w.now().Add(wait)
+	}
+	w.held[path] = w.now().Add(wait)
+	w.log("%s; trying again in %s", cause.reason, wait)
+}
+
+// pending returns when the next postponed turn is due, or false without one.
+func (w *watcher) pending() (time.Time, bool) {
+	var next time.Time
+	for _, due := range w.held {
+		if next.IsZero() || due.Before(next) {
+			next = due
+		}
+	}
+	if next.Before(w.paused) {
+		next = w.paused
+	}
+	return next, len(w.held) > 0
 }
 
 func (w *watcher) follow(path string, last bool) error {
@@ -150,7 +204,7 @@ func (w *watcher) follow(path string, last bool) error {
 	if turn != nil {
 		settled := turn.Status != statusInProgress && !grew
 		due := w.progress > 0 && !t.changed.IsZero() && w.now().Sub(t.changed) >= w.progress
-		if last || settled || due {
+		if settled || due || last && (!w.finished || turn.Status != statusInProgress) {
 			if err := w.send(t); err != nil {
 				return err
 			}
@@ -216,10 +270,11 @@ func (w *watcher) send(t *tail) error {
 	if turn.Revision == t.Sent {
 		return nil
 	}
-	if err := w.emit(turn); err != nil {
+	if err := w.emit(turn, t.Messages); err != nil {
 		return errors.Join(errEmit, err)
 	}
-	t.Sent = turn.Revision
+	w.failures = 0
+	t.Sent, t.Messages = turn.Revision, len(turn.Messages)
 	return nil
 }
 
