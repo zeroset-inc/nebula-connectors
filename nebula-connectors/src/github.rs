@@ -364,12 +364,7 @@ async fn issue_events(
         let mut change = json!({"type":kind,"change_id":stable_id("github-change-v1", &[observation_id.as_bytes(),kind.as_bytes()]),
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let (Some(text), "fetched") = (text, outcome) {
-            let title: String = issue["title"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+            let title = crate::common::metadata_string(issue["title"].as_str().unwrap_or_default());
             change["permissions"] = json!({"state":"unavailable"});
             change["metadata"] = json!({"provider":"github","repository":container,"number":number,
                 "pull_request":pull,"title":title});

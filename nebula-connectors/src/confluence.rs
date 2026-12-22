@@ -277,8 +277,7 @@ async fn page_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text(text) = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"confluence","page_id":id,"space_id":space,"title":title});
+            change["metadata"] = json!({"provider":"confluence","page_id":id,"space_id":space,"title":crate::common::metadata_string(&title)});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/html",
                 "representation_version":REPRESENTATION});
         }

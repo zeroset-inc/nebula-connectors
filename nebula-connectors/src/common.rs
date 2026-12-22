@@ -369,6 +369,11 @@ fn digits_value(text: &str) -> Result<i64> {
     text.parse().map_err(|_| ConnectorError::Response)
 }
 
+/// One oversized metadata string makes the SDK reject the entire batch.
+pub(crate) fn metadata_string(text: &str) -> &str {
+    &text[..text.floor_char_boundary(1024)]
+}
+
 /// Decodes a URL query component's percent escapes.
 pub(crate) fn percent_decode(text: &str) -> Result<String> {
     let bytes = text.as_bytes();
@@ -498,6 +503,20 @@ mod tests {
             "2026-10-27T18:46:26.034 0300",
         ] {
             assert!(offset_timestamp_ms(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn metadata_stops_at_the_last_complete_character_in_1024_bytes() {
+        assert_eq!(metadata_string(""), "");
+        assert_eq!(metadata_string("abc"), "abc");
+        assert_eq!(metadata_string(&"a".repeat(1025)), "a".repeat(1024));
+        for c in ["é", "語", "😀"] {
+            let prefix = "a".repeat(1024 - c.len());
+            let exact = format!("{prefix}{c}");
+            let short = format!("{prefix}a");
+            assert_eq!(metadata_string(&format!("{exact}b")), exact);
+            assert_eq!(metadata_string(&format!("{short}{c}")), short);
         }
     }
 }

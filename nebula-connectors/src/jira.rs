@@ -276,12 +276,8 @@ fn issue_events(
         let mut change = json!({"type":kind,"change_id":stable_id("jira-change-v1", &[observation_id.as_bytes(),kind.as_bytes()]),
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if outcome == "fetched" {
-            let summary: String = fields["summary"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(1024)
-                .collect();
+            let summary =
+                crate::common::metadata_string(fields["summary"].as_str().unwrap_or_default());
             change["permissions"] = json!({"state":"unavailable"});
             change["metadata"] = json!({"provider":"jira","issue_id":id,"issue_key":key,"project":project,"title":summary});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/plain",

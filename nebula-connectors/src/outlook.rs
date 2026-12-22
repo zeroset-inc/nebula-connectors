@@ -290,8 +290,7 @@ async fn message_events(
             "observation_id":observation_id,"source":source,"observed_at_ms":observed_at_ms});
         if let Fetched::Text(text) = fetched {
             change["permissions"] = json!({"state":"unavailable"});
-            change["metadata"] =
-                json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":subject});
+            change["metadata"] = json!({"provider":"outlook","message_id":id,"folder_id":folder,"subject":crate::common::metadata_string(&subject)});
             change["content"] = json!({"kind":"text","text":text,"media_type":"text/plain",
                 "representation_version":REPRESENTATION});
         }

@@ -12,6 +12,7 @@ fn issue(id: u64, number: u64, title: &str) -> Value {
 
 #[tokio::test]
 async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
+    let long_title = "語".repeat(400);
     let mut pull = issue(9001, 1, "Fix login");
     pull["pull_request"] = json!({"url":"https://api.github.com/repos/acme/web/pulls/1"});
     pull["body"] = "Users see a 500.".into();
@@ -23,7 +24,7 @@ async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
         "583231",
         vec![
             json!({"id":583231,"login":"ada"}),
-            json!([pull, issue(9002, 2, "Two"), issue(9003, 3, "Three"), issue(9004, 4, "Four")]),
+            json!([pull, issue(9002, 2, &long_title), issue(9003, 3, "Three"), issue(9004, 4, "Four")]),
             json!([{"user":{"login":"grace"},"created_at":"2026-10-02T10:00:00Z","body":"Fixed on staging."}]),
             json!([issue(9005, 5, "Five")]),
         ],
@@ -59,6 +60,13 @@ async fn github_issues_and_pull_requests_sync_with_comments_page_by_page() {
     assert_eq!(
         login[0]["source"]["url"],
         "https://github.com/acme/web/issues/1"
+    );
+    let upsert = of_object(&events, "9002")[1];
+    assert_eq!(upsert["type"], "upsert");
+    assert_eq!(upsert["metadata"]["title"], "語".repeat(341));
+    assert_eq!(
+        upsert["content"]["text"],
+        format!("# #2 {long_title}\n\nIssue · open · opened by ada\n")
     );
     assert_eq!(
         of_object(&events, "9005")[1]["content"]["text"],
