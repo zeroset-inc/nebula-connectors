@@ -1,4 +1,4 @@
-"""Enforce the accepted public-crate dependency boundary without compiling Rust."""
+"""Enforce the accepted public Rust and Go dependency boundary without compiling."""
 
 import json
 from pathlib import Path
@@ -20,6 +20,53 @@ ALLOWED = {
 }
 BUILD = {"nebula-connector-sdk": {"serde_json", "typify"}, "nebula-connectors": set()}
 BINARY_TLS_FEATURE = "prefer-post-quantum"
+GO_MODULE = "github.com/zeroset-inc/nebula-connectors"
+GO_DIRECT = {"github.com/santhosh-tekuri/jsonschema/v6": "v6.0.3"}
+GO_TRANSITIVE = {"golang.org/x/text": "v0.42.0", "github.com/dlclark/regexp2": "v1.11.0"}
+
+
+def go_mod_entries(text):
+    block = None
+    for line in text.splitlines():
+        code, _, comment = line.partition("//")
+        fields = code.split()
+        if not fields:
+            continue
+        if block:
+            if fields == [")"]:
+                block = None
+            else:
+                yield block, fields, comment.strip() == "indirect"
+        elif fields[-1] == "(":
+            block = fields[0]
+        else:
+            yield fields[0], fields[1:], comment.strip() == "indirect"
+
+
+def go_errors(root):
+    if [p for p in root.rglob("go.mod") if "target" not in p.parts] != [root / "go.mod"]:
+        return ["nested or missing Go module requires approval"]
+    errors = []
+    if any(p.name in ("go.work", "go.work.sum") for p in root.rglob("go.work*")):
+        errors.append("Go workspaces require approval")
+    if (root / "vendor").exists():
+        errors.append("vendored Go modules require approval")
+    for directive, fields, indirect in go_mod_entries((root / "go.mod").read_text()):
+        if directive == "module":
+            if fields != [GO_MODULE]:
+                errors.append("unexpected Go module path")
+        elif directive == "require":
+            approved = GO_TRANSITIVE if indirect else GO_DIRECT
+            if len(fields) != 2 or approved.get(fields[0]) != fields[1]:
+                errors.append(f"unapproved Go dependency {' '.join(fields)}")
+        elif directive not in ("go", "toolchain"):
+            errors.append(f"Go {directive} directive requires approval")
+    reviewed = GO_DIRECT | GO_TRANSITIVE
+    for line in (root / "go.sum").read_text().splitlines():
+        path, version, _ = line.split(maxsplit=2)
+        if reviewed.get(path) != version.removesuffix("/go.mod"):
+            errors.append(f"unreviewed Go module {path} {version}")
+    return errors
 
 
 def check(root):
@@ -105,6 +152,6 @@ def binary_tls_errors(root):
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     # Cargo may fetch dependencies, so it runs only after their sources pass review.
-    errors = check(root) or binary_tls_errors(root)
+    errors = check(root) + go_errors(root) or binary_tls_errors(root)
     print("\n".join(errors) if errors else "Public connector dependency boundary passed")
     sys.exit(bool(errors))

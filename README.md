@@ -1,7 +1,8 @@
 # Nebula connectors
 
 Apache-2.0 connector protocol, Rust SDK, provider adapters and shared control runtime.
-Connectors may use any language; the JSON Schema and shared fixtures define the wire contract.
+The local Go harness accepts HTTP connectors in any language. The bundled runner
+uses Rust adapters. The JSON Schema and shared fixtures define the wire contract.
 
 This is a foundation preview. The Slack adapter supports selected-channel inventories;
 only OneDrive and SharePoint transfer original files, and incremental synchronization
@@ -12,6 +13,19 @@ Publishing this package does not activate a provider or deploy a Nebula service.
 connector batches. `fixtures/protocol-v1.json` contains valid and invalid wire
 messages for every SDK and third-party implementation. Protocol version, provider
 configuration and cursor versions evolve independently.
+
+## Run a connector locally
+
+With Go 1.27.3+ and the pinned Rust toolchain, run from the repository root.
+
+```sh
+go run ./cmd/nebula-dev nebula-connectors/examples/github.json
+```
+
+This runs the SDK and adapter with a loopback service. No provider account or
+Nebula deployment is needed. See [CONTRIBUTING.md](CONTRIBUTING.md) to inspect
+events, test incremental sync or use a test account. To try a Python connector,
+see [Run an external command](CONTRIBUTING.md#run-an-external-command).
 
 ## Conformance
 
@@ -407,7 +421,8 @@ gh attestation verify nebula-connectors-source.tar.gz \
 
 Implement `Connector`, declare capabilities and configuration, and add fixtures and
 adapter tests. Keep provider-specific behavior in the provider crate; shared wire
-rules belong in the SDK. Run the checks above before opening a pull request.
+rules belong in the SDK. Follow the [comment policy](CONTRIBUTING.md#code-comments)
+and run the checks above before opening a pull request.
 Dependency permissions are enforced by `check.py`; changes need maintainer review.
 Version the protocol, provider configuration and cursor formats independently.
 Never commit provider credentials or customer data; tests use synthetic fixtures.
@@ -434,9 +449,8 @@ Never commit provider credentials or customer data; tests use synthetic fixtures
 - Checkpoints cover preceding accepted events. A schema-valid checkpoint does
   not by itself authorize advancement or deletion.
 
-See [Go connector foundations](../services/connectors/README.md) for decoder
-limits, dependency enforcement and test commands. Generated Rust types do not
-replace runtime validation.
+The [Go decoder](protocol) holds these limits, and [CONTRIBUTING.md](CONTRIBUTING.md)
+lists the test commands. Generated Rust types do not replace runtime validation.
 
 File readers require the service's authenticated run `source-eligibility`
 endpoint. They check the admitted representation before requesting provider
